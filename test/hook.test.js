@@ -277,6 +277,63 @@ test('hook captures Gemini and Claude/Codex turns end-to-end and visible in list
   }
 });
 
+test('hook captures Kilo turns through direct payloads', async () => {
+  const { base, home, work } = await setup();
+  try {
+    const prompt = runHook(
+      'kilo',
+      'prompt',
+      {
+        session_id: 'kilo-sess-1',
+        cwd: work,
+        prompt: 'kilo prompt text',
+      },
+      { cwd: work, home },
+    );
+    assert.equal(prompt.status, 0);
+    assert.equal(prompt.stdout, '{}\n');
+    assert.equal(prompt.stderr, '');
+
+    const pendingPath = path.join(
+      home,
+      'pending',
+      'kilo_kilo-sess-1.json',
+    );
+    const pending = JSON.parse(await fs.readFile(pendingPath, 'utf8'));
+    assert.equal(pending.sessionId, 'kilo-sess-1');
+    assert.equal(pending.agent, 'kilo');
+    assert.equal(pending.cwd, work);
+    assert.equal(pending.prompt, 'kilo prompt text');
+
+    const response = runHook(
+      'kilo',
+      'response',
+      {
+        session_id: 'kilo-sess-1',
+        cwd: work,
+        response: '\u001b[32mKilo report\u001b[0m',
+      },
+      { cwd: work, home },
+    );
+    assert.equal(response.status, 0);
+    assert.equal(response.stdout, '{}\n');
+    assert.equal(response.stderr, '');
+    await assert.rejects(fs.access(pendingPath));
+
+    const records = await readRecords(home);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].agent, 'kilo');
+    assert.equal(records[0].prompt, 'kilo prompt text');
+    assert.equal(
+      await fs.readFile(path.join(home, records[0].reportFile), 'utf8'),
+      'Kilo report',
+    );
+    await assert.rejects(fs.access(path.join(home, 'hook-errors.log')));
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
 test('hook handles prompt extraction variants and direct response fields', async () => {
   const { base, home, work } = await setup();
   try {

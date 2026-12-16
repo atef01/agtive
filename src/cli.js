@@ -21,7 +21,7 @@ Usage:
   agtive show [<id-or-prefix>] [--latest] [--prompt-only] [--report-only]
   agtive export [query] [--output <path> | -o <path>] [--stdout] [--limit <n>]
                 [--here] [--agent <name>] [--deep] [--newest-first]
-  agtive init [--agent <gemini|codex|claude|all>] [--all] [--global] [--remove]
+  agtive init [--agent <gemini|codex|claude|kilo|all>] [--all] [--global] [--remove]
   agtive help | --help | -h
 
 Commands:
@@ -31,7 +31,7 @@ Commands:
   show    Show one archived run (metadata, prompt, and full report).
   export  Export matching archived runs into a single Markdown file.
   init    Install agtive background hooks into Gemini, Codex, and/or Claude
-          config files so normal agent usage is archived automatically.
+          config files, or install the opt-in Kilo plugin.
   help    Show this help text.
 
 Quick start:
@@ -65,18 +65,22 @@ Options:
     --deep               Also search inside saved report files for the query.
     --newest-first       Order entries newest-first (default: oldest-first).
   init:
-    --agent <name>    Configure one agent: gemini, codex, claude, or all.
-                      Without --agent, init configures all supported agents.
-    --all             Configure all three agents (same as the default).
+    --agent <name>    Configure one agent: gemini, codex, claude, kilo, or all.
+                      Without --agent, init configures all supported agents by
+                      default (gemini, codex, and claude). Kilo is opt-in via
+                      --agent kilo.
+    --all             Configure gemini, codex, and claude (same as the default).
     --global          Update user-global configs instead of project-local ones.
     --remove          Remove only agtive hook entries from the selected configs.
-                      Without --agent, --remove cleans up all supported agents.
+                      Without --agent, --remove cleans up gemini, codex, and claude.
 
 Agent hooks:
   Codex project hooks require trusting the project and running /hooks inside
   Codex to review and trust the new hooks. Claude Code project hooks require
   accepting the workspace trust dialog. Gemini CLI project hooks require
   trusting the folder via its trust prompt or /permissions.
+  Kilo uses a generated zero-dependency plugin installed into .kilo/plugin/ or
+  ~/.config/kilo/plugin/; restart Kilo after installing or removing it.
 
 Environment:
   AGTIVE_HOME             Archive directory (default: ~/.agtive)
@@ -98,6 +102,7 @@ Examples:
   agtive export --here --newest-first --limit 5
   agtive init
   agtive init --global --agent all
+  agtive init --agent kilo
   agtive init --agent claude --global --remove
 `;
 
@@ -520,9 +525,9 @@ function parseInitArgs(argv) {
       if (value === undefined || !value || value.startsWith('-')) {
         throw new CliError('Missing value for --agent');
       }
-      if (!['gemini', 'codex', 'claude', 'all'].includes(value)) {
+      if (!['gemini', 'codex', 'claude', 'kilo', 'all'].includes(value)) {
         throw new CliError(
-          'Invalid value for --agent; expected gemini, codex, claude, or all.',
+          'Invalid value for --agent; expected gemini, codex, claude, kilo, or all.',
         );
       }
       agent = value;
@@ -560,8 +565,16 @@ async function initCommand(argv) {
   for (const result of results) {
     if (result.missing) {
       process.stdout.write(`Not found: ${result.filePath}\n`);
+    } else if (result.preserved) {
+      process.stdout.write(
+        `Preserved non-agtive Kilo plugin: ${result.filePath}\n`,
+      );
     } else if (result.changed) {
-      const verb = options.remove ? 'Removed agtive hooks from' : 'Updated';
+      const verb = options.remove
+        ? result.agent === 'kilo'
+          ? 'Removed agtive plugin from'
+          : 'Removed agtive hooks from'
+        : 'Updated';
       process.stdout.write(`${verb} ${result.filePath}\n`);
     } else {
       process.stdout.write(`Unchanged: ${result.filePath}\n`);
@@ -587,6 +600,11 @@ async function initCommand(argv) {
         'Gemini CLI hint: If project hooks do not fire, trust this folder via the folder trust prompt or /permissions inside Gemini CLI.\n',
       );
     }
+  }
+  if (includesAgent('kilo')) {
+    process.stdout.write(
+      'Kilo hint: Restart Kilo so it loads or unloads the agtive plugin.\n',
+    );
   }
 
   return 0;

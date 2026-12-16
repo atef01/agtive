@@ -2,9 +2,15 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  buildKiloPlugin,
+  isAgtiveKiloPlugin,
+  resolveKiloPluginPath,
+} from './kilo-plugin.js';
 import { writeFileAtomic } from './storage.js';
 
 const AGENT_ORDER = ['gemini', 'codex', 'claude'];
+const SUPPORTED_AGENTS = [...AGENT_ORDER, 'kilo'];
 const AGTIVE_SCRIPT_PATH = fileURLToPath(
   new URL('../bin/agtive.js', import.meta.url),
 );
@@ -108,9 +114,9 @@ function configFileFor(agent, { global = false, cwd, home } = {}) {
 
 export function resolveInitAgents({ agent = null, all = false } = {}) {
   if (all || agent === 'all' || !agent) return [...AGENT_ORDER];
-  if (!AGENT_ORDER.includes(agent)) {
+  if (!SUPPORTED_AGENTS.includes(agent)) {
     throw new Error(
-      `Unsupported agent "${agent}". Expected gemini, codex, claude, or all.`,
+      `Unsupported agent "${agent}". Expected gemini, codex, claude, kilo, or all.`,
     );
   }
   return [agent];
@@ -326,6 +332,90 @@ function removeRegistrations(config, def) {
   return changed;
 }
 
+async function readOptionalFile(filePath) {
+  try {
+    return await fs.readFile(filePath, 'utf8');
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function removeEmptyDirectory(dirPath) {
+  try {
+    await fs.rmdir(dirPath);
+    return true;
+  } catch (error) {
+    if (
+      error &&
+      (error.code === 'ENOENT' ||
+        error.code === 'ENOTEMPTY' ||
+        error.code === 'EEXIST')
+    ) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function initKiloPlugin({
+  global = false,
+  remove = false,
+  cwd = process.cwd(),
+  home = os.homedir(),
+  env = process.env,
+} = {}) {
+  const filePath = resolveKiloPluginPath({ global, cwd, home, env });
+  const existing = await readOptionalFile(filePath);
+
+  if (remove) {
+    if (existing === null) {
+      return {
+        agent: 'kilo',
+        filePath,
+        changed: false,
+        missing: true,
+      };
+    }
+    if (!isAgtiveKiloPlugin(existing)) {
+      return {
+        agent: 'kilo',
+        filePath,
+        changed: false,
+        missing: false,
+        preserved: true,
+      };
+    }
+    await fs.rm(filePath, { force: true });
+    await removeEmptyDirectory(path.dirname(filePath));
+    if (!global) {
+      await removeEmptyDirectory(path.dirname(path.dirname(filePath)));
+    }
+    return {
+      agent: 'kilo',
+      filePath,
+      changed: true,
+      missing: false,
+    };
+  }
+
+  if (existing !== null && !isAgtiveKiloPlugin(existing)) {
+    throw new Error(
+      `Refusing to overwrite non-agtive Kilo plugin at ${filePath}`,
+    );
+  }
+
+  const content = buildKiloPlugin();
+  const changed = existing !== content;
+  if (changed) await writeFileAtomic(filePath, content);
+  return {
+    agent: 'kilo',
+    filePath,
+    changed,
+    missing: false,
+  };
+}
+
 export async function initConfigs({
   agent = null,
   all = false,
@@ -333,11 +423,19 @@ export async function initConfigs({
   remove = false,
   cwd = process.cwd(),
   home = os.homedir(),
+  env = process.env,
 } = {}) {
   const agents = resolveInitAgents({ agent, all });
   const results = [];
 
   for (const name of agents) {
+    if (name === 'kilo') {
+      results.push(
+        await initKiloPlugin({ global, remove, cwd, home, env }),
+      );
+      continue;
+    }
+
     const def = AGENT_DEFS[name];
     const filePath = configFileFor(name, { global, cwd, home });
 

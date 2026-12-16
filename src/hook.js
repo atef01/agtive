@@ -11,7 +11,7 @@ import {
   writeReport,
 } from './storage.js';
 
-const AGENTS = new Set(['gemini', 'codex', 'claude']);
+const AGENTS = new Set(['gemini', 'codex', 'claude', 'kilo']);
 const STAGES = new Set(['prompt', 'response']);
 const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 

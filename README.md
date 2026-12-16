@@ -37,12 +37,15 @@ Each index record includes `id`, `timestamp`, `agent`, `args`, `cwd`, `gitBranch
 Install agtive hooks once, then keep using your agent normally. Every prompt and final response is captured in the background without changing the agent's behavior:
 
 ```bash
-# configure all supported agents globally (gemini, codex, claude)
+# configure the default agents globally (gemini, codex, claude)
 agtive init --global
-# configure all supported agents for this project (default)
+# configure the default agents for this project (default)
 agtive init
 # target one agent explicitly
 agtive init --global --agent claude
+# opt in to Kilo plugin support
+agtive init --agent kilo
+agtive init --agent kilo --global
 ```
 
 Supported agents and config files:
@@ -52,24 +55,39 @@ Supported agents and config files:
 | Gemini CLI | `~/.gemini/settings.json` | `.gemini/settings.json` | `BeforeAgent` / `AfterAgent` |
 | Codex | `~/.codex/hooks.json` | `.codex/hooks.json` | `UserPromptSubmit` / `Stop` |
 | Claude | `~/.claude/settings.json` | `.claude/settings.json` | `UserPromptSubmit` / `Stop` |
+| Kilo (opt-in) | `~/.config/kilo/plugin/agtive.js` | `.kilo/plugin/agtive.js` | `chat.message` / `session.idle` |
 
-Running `agtive init` with no arguments configures all supported agents (`gemini`, `codex`, and `claude`) in the chosen scope (project-local by default, or global with `--global`). It safely creates missing directories/files, merges its hooks into existing JSON configs, preserves other settings/hooks, and is idempotent (running it again does not duplicate entries). Use `--agent gemini|codex|claude|all` to target specific agents, and `--remove` to remove only `agtive hook` entries:
+Running `agtive init` with no arguments configures all default agents (`gemini`, `codex`, and `claude`) in the chosen scope (project-local by default, or global with `--global`). It safely creates missing directories/files, merges its hooks into existing JSON configs, preserves other settings/hooks, and is idempotent (running it again does not duplicate entries). Use `--agent gemini|codex|claude|kilo|all` to target specific agents, and `--remove` to remove only agtive entries:
 
 ```bash
 agtive init --agent claude --global
 agtive init --global --remove
 agtive init --remove --agent codex
+agtive init --agent kilo --global
+agtive init --agent kilo --global --remove
 ```
+
+### Kilo plugin (opt-in)
+
+Kilo is configured by generating a plain zero-dependency `.js` plugin rather than editing JSON hooks. It is opt-in: pass `--agent kilo` explicitly; default `agtive init`, `--all`, and `--agent all` remain Gemini/Codex/Claude only.
+
+- Project install: `.kilo/plugin/agtive.js`
+- Global install: `$XDG_CONFIG_HOME/kilo/plugin/agtive.js` or `~/.config/kilo/plugin/agtive.js`
+- Restart Kilo after installing or removing the plugin.
+- The plugin observes `chat.message` for prompts and `session.idle` for completion, fetching the final assistant turn through Kilo's SDK and falling back to accumulated text parts if the fetch fails.
+- `--remove` deletes only a plugin file containing the agtive ownership marker; custom files are preserved. Empty `plugin/` and project `.kilo/` directories are cleaned up after removal when empty.
+- Kilo may create a `package.json` or auto-install `@kilocode/plugin` in writable plugin config directories for type support; the generated agtive plugin does not import it and needs no npm dependencies.
 
 **Workspace and folder trust:** Project-level hooks only fire after the agent trusts the folder:
 
 - **Codex:** project-level hooks only load for trusted projects and require approval. After `agtive init`, make sure the project is trusted, then run `/hooks` inside Codex to review and trust the new `agtive` hooks (global hooks may also require review via `/hooks`).
 - **Claude Code:** if project hooks do not fire, accept the workspace trust dialog when opening the folder.
 - **Gemini CLI:** if project hooks do not fire, trust the folder via the folder trust prompt or `/permissions` inside Gemini CLI.
+- **Kilo:** restart Kilo after installing or removing the generated plugin.
 
-Generated hook commands use the resolved absolute `node` executable and `agtive` script path so they still work when hook subshells have a minimal `PATH`; `--remove` recognizes both legacy bare `agtive hook ...` entries and full-path commands.
+Generated hook commands use the resolved absolute `node` executable and `agtive` script path so they still work when hook subshells have a minimal `PATH`; the Kilo plugin embeds those same absolute paths, so rerun `agtive init --agent kilo` if the agtive checkout moves. `--remove` recognizes both legacy bare `agtive hook ...` entries and full-path commands.
 
-The internal `agtive hook <agent> <prompt|response>` command reads the hook event JSON from `stdin`, stays silent (prints `{}` to `stdout` and exits `0`), and records the turn under `~/.agtive/`. Hook warnings/errors are written only to `~/.agtive/hook-errors.log` so they never interrupt your agent session. Pending turns are tracked under `~/.agtive/pending/`; stale pending files older than 24 hours are pruned automatically whenever a hook runs.
+The internal `agtive hook <agent> <prompt|response>` command reads the hook event JSON from `stdin`, stays silent (prints `{}` to `stdout` and exits `0`), and records the turn under `~/.agtive/`; supported hook agents are `gemini`, `codex`, `claude`, and `kilo`. Hook warnings/errors are written only to `~/.agtive/hook-errors.log` so they never interrupt your agent session. Pending turns are tracked under `~/.agtive/pending/`; stale pending files older than 24 hours are pruned automatically whenever a hook runs.
 
 ## Usage
 

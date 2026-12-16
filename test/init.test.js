@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { KILO_PLUGIN_MARKER } from '../src/kilo-plugin.js';
 
 const BIN = fileURLToPath(new URL('../bin/agtive.js', import.meta.url));
 
@@ -653,6 +654,140 @@ test('init prints Claude and Gemini trust hints only for project configs', async
     assert.equal(codexInit.status, 0, codexInit.stderr);
     assert.match(codexInit.stdout, /Codex hint:/);
     assert.match(codexInit.stdout, /\/hooks/);
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('init keeps Kilo opt-in and removes owned plugin plus empty directories', async () => {
+  const { base, project } = await setupProject();
+  try {
+    const defaultInit = runCli(['init'], { cwd: project });
+    assert.equal(defaultInit.status, 0, defaultInit.stderr);
+    await assert.rejects(
+      fs.access(path.join(project, '.kilo', 'plugin', 'agtive.js')),
+    );
+
+    const allInit = runCli(['init', '--agent', 'all'], { cwd: project });
+    assert.equal(allInit.status, 0, allInit.stderr);
+    await assert.rejects(
+      fs.access(path.join(project, '.kilo', 'plugin', 'agtive.js')),
+    );
+
+    const pluginPath = path.join(project, '.kilo', 'plugin', 'agtive.js');
+    const first = runCli(['init', '--agent', 'kilo'], { cwd: project });
+    assert.equal(first.status, 0, first.stderr);
+    assert.ok(first.stdout.includes(pluginPath));
+    assert.match(first.stdout, /Kilo hint:/);
+    assert.match(first.stdout, /Restart Kilo/);
+
+    const content = await fs.readFile(pluginPath, 'utf8');
+    assert.ok(content.includes(KILO_PLUGIN_MARKER));
+    assert.match(content, /from "node:child_process"/);
+    assert.match(content, /export default \{ id: "agtive", server \};/);
+
+    const second = runCli(['init', '--agent', 'kilo'], { cwd: project });
+    assert.equal(second.status, 0, second.stderr);
+    assert.match(second.stdout, /Unchanged:/);
+    assert.equal(await fs.readFile(pluginPath, 'utf8'), content);
+
+    const remove = runCli(['init', '--agent', 'kilo', '--remove'], {
+      cwd: project,
+    });
+    assert.equal(remove.status, 0, remove.stderr);
+    assert.match(remove.stdout, /Removed agtive plugin from/);
+    await assert.rejects(fs.access(pluginPath));
+    await assert.rejects(fs.access(path.join(project, '.kilo', 'plugin')));
+    await assert.rejects(fs.access(path.join(project, '.kilo')));
+
+    const reinstall = runCli(['init', '--agent', 'kilo'], { cwd: project });
+    assert.equal(reinstall.status, 0, reinstall.stderr);
+    await fs.writeFile(path.join(project, '.kilo', 'keep.txt'), 'keep\n', 'utf8');
+    const removeKeep = runCli(['init', '--agent', 'kilo', '--remove'], {
+      cwd: project,
+    });
+    assert.equal(removeKeep.status, 0, removeKeep.stderr);
+    await assert.rejects(fs.access(path.join(project, '.kilo', 'plugin')));
+    await fs.access(path.join(project, '.kilo', 'keep.txt'));
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('init installs and removes the Kilo plugin globally and respects XDG_CONFIG_HOME', async () => {
+  const { base, project } = await setupProject();
+  const home = path.join(base, 'home');
+  const xdg = path.join(base, 'xdg');
+  const fallbackHome = path.join(base, 'fallback-home');
+  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(fallbackHome, { recursive: true });
+  try {
+    const globalInit = runCli(['init', '--agent', 'kilo', '--global'], {
+      cwd: project,
+      env: { HOME: home, XDG_CONFIG_HOME: xdg },
+    });
+    assert.equal(globalInit.status, 0, globalInit.stderr);
+    const pluginPath = path.join(xdg, 'kilo', 'plugin', 'agtive.js');
+    const content = await fs.readFile(pluginPath, 'utf8');
+    assert.ok(content.includes(KILO_PLUGIN_MARKER));
+    await assert.rejects(
+      fs.access(path.join(project, '.kilo', 'plugin', 'agtive.js')),
+    );
+
+    const globalRemove = runCli(
+      ['init', '--agent', 'kilo', '--global', '--remove'],
+      {
+        cwd: project,
+        env: { HOME: home, XDG_CONFIG_HOME: xdg },
+      },
+    );
+    assert.equal(globalRemove.status, 0, globalRemove.stderr);
+    await assert.rejects(fs.access(pluginPath));
+    await assert.rejects(fs.access(path.join(xdg, 'kilo', 'plugin')));
+    await fs.access(path.join(xdg, 'kilo'));
+
+    const removeMissing = runCli(
+      ['init', '--agent', 'kilo', '--global', '--remove'],
+      {
+        cwd: project,
+        env: { HOME: home, XDG_CONFIG_HOME: xdg },
+      },
+    );
+    assert.equal(removeMissing.status, 0, removeMissing.stderr);
+    assert.match(removeMissing.stdout, /Not found:/);
+
+    const fallbackInit = runCli(['init', '--agent', 'kilo', '--global'], {
+      cwd: project,
+      env: { HOME: fallbackHome, XDG_CONFIG_HOME: '' },
+    });
+    assert.equal(fallbackInit.status, 0, fallbackInit.stderr);
+    await fs.access(
+      path.join(fallbackHome, '.config', 'kilo', 'plugin', 'agtive.js'),
+    );
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('init preserves a non-agtive Kilo plugin file', async () => {
+  const { base, project } = await setupProject();
+  try {
+    const pluginPath = path.join(project, '.kilo', 'plugin', 'agtive.js');
+    await fs.mkdir(path.dirname(pluginPath), { recursive: true });
+    const custom = 'export default { id: "custom", server: async () => ({}) };\n';
+    await fs.writeFile(pluginPath, custom, 'utf8');
+
+    const init = runCli(['init', '--agent', 'kilo'], { cwd: project });
+    assert.equal(init.status, 1);
+    assert.match(init.stderr, /Refusing to overwrite non-agtive Kilo plugin/);
+    assert.equal(await fs.readFile(pluginPath, 'utf8'), custom);
+
+    const remove = runCli(['init', '--agent', 'kilo', '--remove'], {
+      cwd: project,
+    });
+    assert.equal(remove.status, 0, remove.stderr);
+    assert.match(remove.stdout, /Preserved non-agtive Kilo plugin:/);
+    assert.equal(await fs.readFile(pluginPath, 'utf8'), custom);
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }

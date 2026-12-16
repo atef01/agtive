@@ -1,0 +1,18 @@
+{
+  "name": "agtive",
+  "version": "0.1.0",
+  "description": "Lightweight CLI wrapper that archives every agent prompt and its Markdown report.",
+  "type": "module",
+  "bin": {
+    "agtive": "./bin/agtive.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "license": "MIT"
+}

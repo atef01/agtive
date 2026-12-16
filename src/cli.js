@@ -1,0 +1,425 @@
+import {
+  formatRunList,
+  listRuns,
+} from './list.js';
+import { executeRun } from './run.js';
+import {
+  formatRunShow,
+  loadRunReport,
+  resolveRun,
+} from './show.js';
+
+const HELP_TEXT = `agtive 0.1.0 - record CLI agent prompts and reports locally
+
+Usage:
+  agtive run --agent <cmd> [-- <agent-flags...>] "<prompt>"
+  agtive run --agent <cmd> [-- <agent-flags...>] < prompt.txt
+  agtive list [query] [--limit <n>] [--here] [--agent <name>] [--deep]
+  agtive show [<id-or-prefix>] [--latest] [--prompt-only] [--report-only]
+  agtive help | --help | -h
+
+Commands:
+  run     Run an agent, stream its output live, and archive the run together
+          with its ANSI-stripped Markdown report.
+  list    List archived runs newest-first, with optional filtering.
+  show    Show one archived run (metadata, prompt, and full report).
+  help    Show this help text.
+
+Options:
+  run:
+    --agent <cmd>     Agent binary/command to execute (fallback:
+                     AGTIVE_DEFAULT_AGENT).
+  list:
+    --limit <n>       Maximum number of runs to display (default: 15).
+    --here            Only show runs from the current working directory.
+    --agent <name>    Only show runs for this exact agent name.
+    --deep            Also search inside saved report files for the query.
+  show:
+    --latest          Show the most recent run (default when no ID is given).
+    --prompt-only     Print only the raw prompt text.
+    --report-only     Print only the raw Markdown report text.
+
+Environment:
+  AGTIVE_HOME             Archive directory (default: ~/.agtive)
+  AGTIVE_DEFAULT_AGENT    Default agent command when --agent is omitted
+
+Examples:
+  agtive run --agent claude "Summarize this repository"
+  agtive run --agent codex -- --model gpt-5 "Fix the failing test"
+  echo "Explain src/cli.js" | agtive run --agent claude
+  AGTIVE_DEFAULT_AGENT=claude agtive run "List TODO comments"
+  agtive list
+  agtive list --here --agent claude
+  agtive list "failing test" --deep --limit 5
+  agtive show --latest
+  agtive show 2026-12-16T12-30-00Z_a1b2c3 --prompt-only
+`;
+
+class CliError extends Error {}
+
+function parseRunArgs(argv) {
+  let agent = null;
+  let afterDoubleDash = false;
+  const positional = [];
+  const rest = [];
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+
+    if (afterDoubleDash) {
+      rest.push(arg);
+      continue;
+    }
+
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+
+    if (arg === '--help' || arg === '-h') {
+      return { help: true };
+    }
+
+    if (arg === '--agent') {
+      if (index + 1 >= argv.length) {
+        throw new CliError('Missing value for --agent');
+      }
+      agent = argv[index + 1];
+      index += 1;
+      continue;
+    }
+
+    if (arg.startsWith('--agent=')) {
+      agent = arg.slice('--agent='.length);
+      continue;
+    }
+
+    if (arg.startsWith('-') && arg !== '-') {
+      throw new CliError(`Unknown option for run: ${arg}`);
+    }
+
+    positional.push(arg);
+  }
+
+  return { agent, positional, rest };
+}
+
+async function readStdinText() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readStdinWithGrace(graceMs) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let started = false;
+    let settled = false;
+    let timer;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.off('data', onData);
+      process.stdin.off('end', onEnd);
+      process.stdin.off('error', onEnd);
+      if (started) {
+        process.stdin.pause();
+      } else {
+        process.stdin.destroy();
+      }
+      resolve(Buffer.concat(chunks).toString('utf8'));
+    };
+
+    const onData = (chunk) => {
+      started = true;
+      chunks.push(Buffer.from(chunk));
+    };
+
+    const onEnd = () => finish();
+
+    timer = setTimeout(() => {
+      if (!started) finish();
+    }, graceMs);
+
+    process.stdin.on('data', onData);
+    process.stdin.on('end', onEnd);
+    process.stdin.on('error', onEnd);
+  });
+}
+
+async function runCommand(argv) {
+  const parsed = parseRunArgs(argv);
+  if (parsed.help) {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+
+  const agent = parsed.agent ?? process.env.AGTIVE_DEFAULT_AGENT;
+  if (!agent || !agent.trim()) {
+    throw new CliError(
+      'No agent specified. Use --agent <cmd> or set AGTIVE_DEFAULT_AGENT.',
+    );
+  }
+
+  let prompt;
+  let args;
+
+  if (parsed.positional.length > 0) {
+    prompt = parsed.positional.join(' ');
+    args = parsed.rest;
+  } else {
+    let stdinPrompt = '';
+    if (!process.stdin.isTTY) {
+      const stdinText =
+        parsed.rest.length > 0
+          ? await readStdinWithGrace(100)
+          : await readStdinText();
+      stdinPrompt = stdinText.trim();
+    }
+
+    if (stdinPrompt) {
+      prompt = stdinPrompt;
+      args = parsed.rest;
+    } else if (parsed.rest.length > 0) {
+      prompt = parsed.rest[parsed.rest.length - 1];
+      args = parsed.rest.slice(0, -1);
+    } else {
+      throw new CliError(
+        'No prompt provided. Pass a prompt argument or pipe text via stdin.',
+      );
+    }
+  }
+
+  const { exitCode } = await executeRun({
+    agent: agent.trim(),
+    args,
+    prompt,
+  });
+  return exitCode;
+}
+
+function parseListArgs(argv) {
+  let limit = 15;
+  let here = false;
+  let agent = null;
+  let deep = false;
+  let afterDoubleDash = false;
+  const queryParts = [];
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+
+    if (afterDoubleDash) {
+      queryParts.push(arg);
+      continue;
+    }
+
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+
+    if (arg === '--help' || arg === '-h') {
+      return { help: true };
+    }
+
+    if (arg === '--here') {
+      here = true;
+      continue;
+    }
+
+    if (arg === '--deep') {
+      deep = true;
+      continue;
+    }
+
+    if (arg === '--limit' || arg.startsWith('--limit=')) {
+      const value =
+        arg === '--limit' ? argv[++index] : arg.slice('--limit='.length);
+      if (value === undefined || !/^\d+$/.test(value)) {
+        throw new CliError('Invalid value for --limit; expected a non-negative integer.');
+      }
+      limit = Number.parseInt(value, 10);
+      continue;
+    }
+
+    if (arg === '--agent' || arg.startsWith('--agent=')) {
+      const value =
+        arg === '--agent' ? argv[++index] : arg.slice('--agent='.length);
+      if (value === undefined || !value) {
+        throw new CliError('Missing value for --agent');
+      }
+      agent = value;
+      continue;
+    }
+
+    if (arg.startsWith('-') && arg !== '-') {
+      throw new CliError(`Unknown option for list: ${arg}`);
+    }
+
+    queryParts.push(arg);
+  }
+
+  return {
+    limit,
+    here,
+    agent,
+    deep,
+    query: queryParts.join(' '),
+  };
+}
+
+async function listCommand(argv) {
+  const options = parseListArgs(argv);
+  if (options.help) {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+
+  const records = await listRuns(options);
+  process.stdout.write(formatRunList(records));
+  return 0;
+}
+
+function parseShowArgs(argv) {
+  let id = null;
+  let latest = false;
+  let promptOnly = false;
+  let reportOnly = false;
+  let afterDoubleDash = false;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+
+    if (afterDoubleDash) {
+      if (id !== null) {
+        throw new CliError(`Unexpected argument: ${arg}`);
+      }
+      id = arg;
+      continue;
+    }
+
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+
+    if (arg === '--help' || arg === '-h') {
+      return { help: true };
+    }
+
+    if (arg === '--latest') {
+      latest = true;
+      continue;
+    }
+
+    if (arg === '--prompt-only') {
+      promptOnly = true;
+      continue;
+    }
+
+    if (arg === '--report-only') {
+      reportOnly = true;
+      continue;
+    }
+
+    if (arg.startsWith('-') && arg !== '-') {
+      throw new CliError(`Unknown option for show: ${arg}`);
+    }
+
+    if (id !== null) {
+      throw new CliError(`Unexpected argument: ${arg}`);
+    }
+    id = arg;
+  }
+
+  return { id, latest, promptOnly, reportOnly };
+}
+
+function writeText(text) {
+  process.stdout.write(text);
+  if (!text.endsWith('\n')) {
+    process.stdout.write('\n');
+  }
+}
+
+async function showCommand(argv) {
+  const options = parseShowArgs(argv);
+  if (options.help) {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+
+  if (options.promptOnly && options.reportOnly) {
+    throw new CliError('Cannot combine --prompt-only and --report-only.');
+  }
+
+  const record = await resolveRun({
+    id: options.id,
+    latest: options.latest,
+  });
+
+  if (!record) {
+    const target = options.id ? `matching "${options.id}"` : 'in the archive';
+    throw new CliError(`No run found ${target}.`);
+  }
+
+  if (options.promptOnly) {
+    writeText(String(record.prompt ?? ''));
+    return 0;
+  }
+
+  const report = await loadRunReport(record);
+
+  if (options.reportOnly) {
+    if (report === null) {
+      throw new CliError(`Report not found: ${record.reportFile}`);
+    }
+    writeText(report);
+    return 0;
+  }
+
+  process.stdout.write(formatRunShow(record, report));
+  return 0;
+}
+
+export async function main(argv) {
+  try {
+    if (argv.length === 0) {
+      process.stdout.write(HELP_TEXT);
+      return 0;
+    }
+
+    const [command, ...rest] = argv;
+
+    if (command === 'help' || command === '--help' || command === '-h') {
+      process.stdout.write(HELP_TEXT);
+      return 0;
+    }
+
+    if (command === 'run') {
+      return await runCommand(rest);
+    }
+
+    if (command === 'list') {
+      return await listCommand(rest);
+    }
+
+    if (command === 'show') {
+      return await showCommand(rest);
+    }
+
+    throw new CliError(`Unknown command: ${command}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`agtive: ${message}\n`);
+    if (error instanceof CliError) {
+      process.stderr.write('Run "agtive help" for usage.\n');
+    }
+    return 1;
+  }
+}

@@ -8,6 +8,20 @@ import path from 'node:path';
 
 const BIN = fileURLToPath(new URL('../bin/agtive.js', import.meta.url));
 
+function shellQuote(value) {
+  const text = String(value);
+  if (/^[A-Za-z0-9_\/.:=+@%-]+$/.test(text)) return text;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+function expectedHookCommand(agent, stage) {
+  return `${shellQuote(process.execPath)} ${shellQuote(BIN)} hook ${agent} ${stage}`;
+}
+
+function containsAgtiveHook(text) {
+  return /\bagtive(?:\.js)?\b["']?\s+hook\s+/.test(text);
+}
+
 function runCli(args, { cwd, env = {}, input = '' } = {}) {
   return spawnSync(process.execPath, [BIN, ...args], {
     cwd,
@@ -52,38 +66,44 @@ test('init defaults to all three agents and is idempotent', async () => {
     assert.ok(first.stdout.includes(geminiPath));
     assert.ok(first.stdout.includes(codexPath));
     assert.ok(first.stdout.includes(claudePath));
+    assert.match(first.stdout, /trust/i);
+    assert.match(first.stdout, /\/hooks/);
 
     const gemini = await readJson(geminiPath);
     assert.equal(
       gemini.hooks.BeforeAgent[0].hooks[0].command,
-      'agtive hook gemini prompt',
+      expectedHookCommand('gemini', 'prompt'),
     );
     assert.equal(
       gemini.hooks.AfterAgent[0].hooks[0].command,
-      'agtive hook gemini response',
+      expectedHookCommand('gemini', 'response'),
     );
     assert.equal(gemini.hooks.BeforeAgent[0].hooks[0].type, 'command');
+    assert.ok(
+      gemini.hooks.BeforeAgent[0].hooks[0].command.includes(process.execPath),
+    );
+    assert.ok(gemini.hooks.BeforeAgent[0].hooks[0].command.includes(BIN));
 
     const codex = await readJson(codexPath);
     assert.equal(codex.UserPromptSubmit, undefined);
     assert.equal(codex.Stop, undefined);
     assert.equal(
       codex.hooks.UserPromptSubmit[0].hooks[0].command,
-      'agtive hook codex prompt',
+      expectedHookCommand('codex', 'prompt'),
     );
     assert.equal(
       codex.hooks.Stop[0].hooks[0].command,
-      'agtive hook codex response',
+      expectedHookCommand('codex', 'response'),
     );
 
     const claude = await readJson(claudePath);
     assert.equal(
       claude.hooks.UserPromptSubmit[0].hooks[0].command,
-      'agtive hook claude prompt',
+      expectedHookCommand('claude', 'prompt'),
     );
     assert.equal(
       claude.hooks.Stop[0].hooks[0].command,
-      'agtive hook claude response',
+      expectedHookCommand('claude', 'response'),
     );
 
     const beforeRaw = await Promise.all([
@@ -117,7 +137,7 @@ test('init defaults to all three agents and is idempotent', async () => {
     assert.equal(claudeAgain.hooks.UserPromptSubmit.length, 1);
     assert.equal(claudeAgain.hooks.Stop.length, 1);
     assert.equal(
-      countOccurrences(afterRaw[2], 'agtive hook claude prompt'),
+      countOccurrences(afterRaw[2], expectedHookCommand('claude', 'prompt')),
       1,
     );
   } finally {
@@ -206,11 +226,11 @@ test('init merges into existing configs and --remove removes only agtive hooks',
     );
     assert.equal(
       gemini.hooks.BeforeAgent[1].hooks[0].command,
-      'agtive hook gemini prompt',
+      expectedHookCommand('gemini', 'prompt'),
     );
     assert.equal(
       gemini.hooks.AfterAgent[0].hooks[0].command,
-      'agtive hook gemini response',
+      expectedHookCommand('gemini', 'response'),
     );
     assert.equal(
       gemini.hooks.PreToolUse[0].hooks[0].command,
@@ -228,11 +248,11 @@ test('init merges into existing configs and --remove removes only agtive hooks',
     );
     assert.equal(
       codex.hooks.UserPromptSubmit[1].hooks[0].command,
-      'agtive hook codex prompt',
+      expectedHookCommand('codex', 'prompt'),
     );
     assert.equal(
       codex.hooks.Stop[0].hooks[0].command,
-      'agtive hook codex response',
+      expectedHookCommand('codex', 'response'),
     );
 
     const claude = await readJson(claudePath);
@@ -244,11 +264,11 @@ test('init merges into existing configs and --remove removes only agtive hooks',
     );
     assert.equal(
       claude.hooks.Stop[1].hooks[0].command,
-      'agtive hook claude response',
+      expectedHookCommand('claude', 'response'),
     );
     assert.equal(
       claude.hooks.UserPromptSubmit[0].hooks[0].command,
-      'agtive hook claude prompt',
+      expectedHookCommand('claude', 'prompt'),
     );
 
     const repeat = runCli(['init', '--all'], { cwd: project });
@@ -302,7 +322,7 @@ test('init merges into existing configs and --remove removes only agtive hooks',
 
     for (const filePath of [geminiPath, codexPath, claudePath]) {
       const raw = await fs.readFile(filePath, 'utf8');
-      assert.ok(!raw.includes('agtive hook'));
+      assert.ok(!containsAgtiveHook(raw));
     }
   } finally {
     await fs.rm(base, { recursive: true, force: true });
@@ -325,7 +345,7 @@ test('init defaults to all agents, supports --global, targeted --remove, and mis
     const globalConfig = await readJson(globalGemini);
     assert.equal(
       globalConfig.hooks.BeforeAgent[0].hooks[0].command,
-      'agtive hook gemini prompt',
+      expectedHookCommand('gemini', 'prompt'),
     );
     await assert.rejects(
       fs.access(path.join(project, '.gemini', 'settings.json')),
@@ -348,17 +368,17 @@ test('init defaults to all agents, supports --global, targeted --remove, and mis
     const claudeConfig = await readJson(projectClaude);
     assert.equal(
       geminiConfig.hooks.BeforeAgent[0].hooks[0].command,
-      'agtive hook gemini prompt',
+      expectedHookCommand('gemini', 'prompt'),
     );
     assert.equal(codexConfig.UserPromptSubmit, undefined);
     assert.equal(codexConfig.Stop, undefined);
     assert.equal(
       codexConfig.hooks.UserPromptSubmit[0].hooks[0].command,
-      'agtive hook codex prompt',
+      expectedHookCommand('codex', 'prompt'),
     );
     assert.equal(
       claudeConfig.hooks.Stop[0].hooks[0].command,
-      'agtive hook claude response',
+      expectedHookCommand('claude', 'response'),
     );
 
     const removeCodex = runCli(['init', '--remove', '--agent', 'codex'], {
@@ -373,11 +393,11 @@ test('init defaults to all agents, supports --global, targeted --remove, and mis
     const claudeAfter = await readJson(projectClaude);
     assert.equal(
       geminiAfter.hooks.BeforeAgent[0].hooks[0].command,
-      'agtive hook gemini prompt',
+      expectedHookCommand('gemini', 'prompt'),
     );
     assert.equal(
       claudeAfter.hooks.Stop[0].hooks[0].command,
-      'agtive hook claude response',
+      expectedHookCommand('claude', 'response'),
     );
 
     const removeMissing = runCli(
@@ -443,7 +463,7 @@ test('init writes Codex events under hooks and preserves existing entries', asyn
     );
     assert.equal(
       config.hooks.UserPromptSubmit[1].hooks[0].command,
-      'agtive hook codex prompt',
+      expectedHookCommand('codex', 'prompt'),
     );
     assert.equal(
       config.hooks.Stop[0].hooks[0].command,
@@ -479,7 +499,7 @@ test('init writes Codex events under hooks and preserves existing entries', asyn
       'echo legacy-pretool',
     );
     assert.ok(
-      !(await fs.readFile(codexPath, 'utf8')).includes('agtive hook codex'),
+      !containsAgtiveHook(await fs.readFile(codexPath, 'utf8')),
     );
   } finally {
     await fs.rm(base, { recursive: true, force: true });
@@ -590,7 +610,7 @@ test('init migrates legacy root-level Codex events into hooks', async () => {
       'echo existing-stop',
     );
     assert.ok(
-      !(await fs.readFile(codexPath, 'utf8')).includes('agtive hook codex'),
+      !containsAgtiveHook(await fs.readFile(codexPath, 'utf8')),
     );
   } finally {
     await fs.rm(base, { recursive: true, force: true });

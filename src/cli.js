@@ -72,6 +72,10 @@ Options:
     --remove          Remove only agtive hook entries from the selected configs.
                       Without --agent, --remove cleans up all supported agents.
 
+Codex hooks:
+  Project-level Codex hooks require the project to be trusted. After init,
+  run /hooks inside Codex to review and trust the new agtive hooks.
+
 Environment:
   AGTIVE_HOME             Archive directory (default: ~/.agtive)
   AGTIVE_DEFAULT_AGENT    Default agent command when --agent is omitted
@@ -537,6 +541,13 @@ async function initCommand(argv) {
     } else {
       process.stdout.write(`Unchanged: ${result.filePath}\n`);
     }
+  }
+
+  const includesCodex = results.some((result) => result.agent === 'codex');
+  if (!options.remove && includesCodex) {
+    process.stdout.write(
+      'Codex hint: Make sure the project is trusted (for project-level hooks), then run /hooks inside Codex to review and trust the new agtive hooks.\n',
+    );
   }
 
   return 0;

@@ -1,8 +1,31 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const AGENT_ORDER = ['gemini', 'codex', 'claude'];
+const AGTIVE_SCRIPT_PATH = fileURLToPath(
+  new URL('../bin/agtive.js', import.meta.url),
+);
+
+function shellQuote(value) {
+  const text = String(value);
+  if (/^[A-Za-z0-9_\/.:=+@%-]+$/.test(text)) return text;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+function buildHookCommand(agent, stage) {
+  return `${shellQuote(process.execPath)} ${shellQuote(AGTIVE_SCRIPT_PATH)} hook ${agent} ${stage}`;
+}
+
+function makeRegistration(agent, event, stage) {
+  return {
+    event,
+    agent,
+    stage,
+    command: buildHookCommand(agent, stage),
+  };
+}
 
 const AGENT_DEFS = {
   gemini: {
@@ -10,8 +33,8 @@ const AGENT_DEFS = {
     fileName: 'settings.json',
     container: 'settings',
     registrations: [
-      { event: 'BeforeAgent', command: 'agtive hook gemini prompt' },
-      { event: 'AfterAgent', command: 'agtive hook gemini response' },
+      makeRegistration('gemini', 'BeforeAgent', 'prompt'),
+      makeRegistration('gemini', 'AfterAgent', 'response'),
     ],
   },
   codex: {
@@ -19,8 +42,8 @@ const AGENT_DEFS = {
     fileName: 'hooks.json',
     container: 'codex',
     registrations: [
-      { event: 'UserPromptSubmit', command: 'agtive hook codex prompt' },
-      { event: 'Stop', command: 'agtive hook codex response' },
+      makeRegistration('codex', 'UserPromptSubmit', 'prompt'),
+      makeRegistration('codex', 'Stop', 'response'),
     ],
   },
   claude: {
@@ -28,8 +51,8 @@ const AGENT_DEFS = {
     fileName: 'settings.json',
     container: 'settings',
     registrations: [
-      { event: 'UserPromptSubmit', command: 'agtive hook claude prompt' },
-      { event: 'Stop', command: 'agtive hook claude response' },
+      makeRegistration('claude', 'UserPromptSubmit', 'prompt'),
+      makeRegistration('claude', 'Stop', 'response'),
     ],
   },
 };
@@ -39,17 +62,38 @@ function isPlainObject(value) {
 }
 
 function isAgtiveHookCommand(command) {
-  return typeof command === 'string' && /\bagtive\s+hook\s+/.test(command);
+  return (
+    typeof command === 'string' &&
+    /\bagtive(?:\.js)?\b["']?\s+hook\s+/.test(command)
+  );
 }
 
-function valueContainsCommand(value, command) {
+function isAgtiveHookFor(command, agent, stage) {
+  if (typeof command !== 'string') return false;
+  if (!isAgtiveHookCommand(command)) return false;
+  const pattern = new RegExp(`\\bhook\\s+${agent}\\s+${stage}(?:\\s|$)`);
+  return pattern.test(command);
+}
+
+function valueContainsCommand(value, command, agent, stage) {
   if (Array.isArray(value)) {
-    return value.some((item) => valueContainsCommand(item, command));
+    return value.some((item) =>
+      valueContainsCommand(item, command, agent, stage),
+    );
   }
   if (isPlainObject(value)) {
-    if (value.command === command) return true;
+    if (typeof value.command === 'string') {
+      if (value.command === command) return true;
+      if (
+        agent &&
+        stage &&
+        isAgtiveHookFor(value.command, agent, stage)
+      ) {
+        return true;
+      }
+    }
     return Object.values(value).some((item) =>
-      valueContainsCommand(item, command),
+      valueContainsCommand(item, command, agent, stage),
     );
   }
   return false;
@@ -157,7 +201,7 @@ function addRegistrations(config, def) {
   }
   const container = containerFor(config, def);
 
-  for (const { event, command } of def.registrations) {
+  for (const { event, command, agent, stage } of def.registrations) {
     let list = container[event];
     if (list === undefined) {
       list = [];
@@ -167,7 +211,7 @@ function addRegistrations(config, def) {
       container[event] = list;
     }
 
-    if (valueContainsCommand(list, command)) continue;
+    if (valueContainsCommand(list, command, agent, stage)) continue;
 
     list.push({
       hooks: [

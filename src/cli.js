@@ -1,3 +1,6 @@
+import { exportRuns } from './export.js';
+import { executeHook } from './hook.js';
+import { initConfigs } from './init.js';
 import {
   formatRunList,
   listRuns,
@@ -16,6 +19,9 @@ Usage:
   agtive run --agent <cmd> [-- <agent-flags...>] < prompt.txt
   agtive list [query] [--limit <n>] [--here] [--agent <name>] [--deep]
   agtive show [<id-or-prefix>] [--latest] [--prompt-only] [--report-only]
+  agtive export [query] [--output <path> | -o <path>] [--stdout] [--limit <n>]
+                [--here] [--agent <name>] [--deep] [--newest-first]
+  agtive init [--agent <gemini|codex|claude|all>] [--all] [--global] [--remove]
   agtive help | --help | -h
 
 Commands:
@@ -23,7 +29,19 @@ Commands:
           with its ANSI-stripped Markdown report.
   list    List archived runs newest-first, with optional filtering.
   show    Show one archived run (metadata, prompt, and full report).
+  export  Export matching archived runs into a single Markdown file.
+  init    Install agtive background hooks into Gemini, Codex, and/or Claude
+          config files so normal agent usage is archived automatically.
   help    Show this help text.
+
+Quick start:
+  agtive init --global
+  gemini
+  agtive list
+
+  agtive hook <agent> <prompt|response> is the internal hook entry point; it
+  reads a JSON event from stdin, stays silent on stdout except for {}, and
+  always exits 0.
 
 Options:
   run:
@@ -38,6 +56,19 @@ Options:
     --latest          Show the most recent run (default when no ID is given).
     --prompt-only     Print only the raw prompt text.
     --report-only     Print only the raw Markdown report text.
+  export:
+    -o, --output <path>  Write the Markdown export to this path.
+    --stdout             Print the Markdown export to stdout instead of a file.
+    --limit <n>          Maximum number of runs to export (default: all).
+    --here               Only export runs from the current working directory.
+    --agent <name>       Only export runs for this exact agent name.
+    --deep               Also search inside saved report files for the query.
+    --newest-first       Order entries newest-first (default: oldest-first).
+  init:
+    --agent <name>    Configure one agent: gemini, codex, claude, or all.
+    --all             Configure all three agents.
+    --global          Update user-global configs instead of project-local ones.
+    --remove          Remove only agtive hook entries from the selected configs.
 
 Environment:
   AGTIVE_HOME             Archive directory (default: ~/.agtive)
@@ -53,6 +84,13 @@ Examples:
   agtive list "failing test" --deep --limit 5
   agtive show --latest
   agtive show 2026-12-16T12-30-00Z_a1b2c3 --prompt-only
+  agtive export
+  agtive export --stdout
+  agtive export "failing test" --deep --output report.md
+  agtive export --here --newest-first --limit 5
+  agtive init
+  agtive init --global --agent all
+  agtive init --agent claude --global --remove
 `;
 
 class CliError extends Error {}
@@ -285,6 +323,234 @@ async function listCommand(argv) {
   return 0;
 }
 
+function parseExportArgs(argv) {
+  let output = null;
+  let stdout = false;
+  let limit = Number.POSITIVE_INFINITY;
+  let here = false;
+  let agent = null;
+  let deep = false;
+  let newestFirst = false;
+  let afterDoubleDash = false;
+  const queryParts = [];
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+
+    if (afterDoubleDash) {
+      queryParts.push(arg);
+      continue;
+    }
+
+    if (arg === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+
+    if (arg === '--help' || arg === '-h') {
+      return { help: true };
+    }
+
+    if (arg === '--stdout') {
+      stdout = true;
+      continue;
+    }
+
+    if (arg === '--newest-first') {
+      newestFirst = true;
+      continue;
+    }
+
+    if (arg === '--here') {
+      here = true;
+      continue;
+    }
+
+    if (arg === '--deep') {
+      deep = true;
+      continue;
+    }
+
+    if (arg === '--output' || arg === '-o') {
+      const value = argv[++index];
+      if (value === undefined || !value) {
+        throw new CliError(`Missing value for ${arg}`);
+      }
+      output = value;
+      continue;
+    }
+
+    if (arg.startsWith('--output=') || arg.startsWith('-o=')) {
+      const value = arg.slice(arg.indexOf('=') + 1);
+      if (!value) {
+        throw new CliError('Missing value for --output');
+      }
+      output = value;
+      continue;
+    }
+
+    if (arg === '--limit' || arg.startsWith('--limit=')) {
+      const value =
+        arg === '--limit' ? argv[++index] : arg.slice('--limit='.length);
+      if (value === undefined || !/^\d+$/.test(value)) {
+        throw new CliError(
+          'Invalid value for --limit; expected a non-negative integer.',
+        );
+      }
+      limit = Number.parseInt(value, 10);
+      continue;
+    }
+
+    if (arg === '--agent' || arg.startsWith('--agent=')) {
+      const value =
+        arg === '--agent' ? argv[++index] : arg.slice('--agent='.length);
+      if (value === undefined || !value) {
+        throw new CliError('Missing value for --agent');
+      }
+      agent = value;
+      continue;
+    }
+
+    if (arg.startsWith('-') && arg !== '-') {
+      throw new CliError(`Unknown option for export: ${arg}`);
+    }
+
+    queryParts.push(arg);
+  }
+
+  return {
+    output,
+    stdout,
+    limit,
+    here,
+    agent,
+    deep,
+    newestFirst,
+    query: queryParts.join(' '),
+  };
+}
+
+async function exportCommand(argv) {
+  const options = parseExportArgs(argv);
+  if (options.help) {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+
+  const result = await exportRuns({
+    query: options.query,
+    output: options.output,
+    stdout: options.stdout,
+    limit: options.limit,
+    here: options.here,
+    agent: options.agent,
+    deep: options.deep,
+    newestFirst: options.newestFirst,
+  });
+
+  if (options.stdout) {
+    process.stdout.write(result.markdown);
+    return 0;
+  }
+
+  process.stderr.write(
+    `[agtive] Exported ${result.count} run(s) to ${result.outputPath}\n`,
+  );
+  return 0;
+}
+
+function parseInitArgs(argv) {
+  let agent = null;
+  let all = false;
+  let global = false;
+  let remove = false;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+
+    if (arg === '--help' || arg === '-h') {
+      return { help: true };
+    }
+
+    if (arg === '--all') {
+      all = true;
+      continue;
+    }
+
+    if (arg === '--global' || arg === '-g') {
+      global = true;
+      continue;
+    }
+
+    if (arg === '--remove') {
+      remove = true;
+      continue;
+    }
+
+    if (arg === '--agent' || arg.startsWith('--agent=')) {
+      const value =
+        arg === '--agent' ? argv[++index] : arg.slice('--agent='.length);
+      if (
+        value === undefined ||
+        !['gemini', 'codex', 'claude', 'all'].includes(value)
+      ) {
+        throw new CliError(
+          'Invalid value for --agent; expected gemini, codex, claude, or all.',
+        );
+      }
+      agent = value;
+      continue;
+    }
+
+    if (arg.startsWith('-')) {
+      throw new CliError(`Unknown option for init: ${arg}`);
+    }
+
+    throw new CliError(`Unexpected argument for init: ${arg}`);
+  }
+
+  return { agent, all, global, remove };
+}
+
+async function initCommand(argv) {
+  const options = parseInitArgs(argv);
+  if (options.help) {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+
+  const results = await initConfigs({
+    agent: options.agent,
+    all: options.all,
+    global: options.global,
+    remove: options.remove,
+  });
+
+  for (const result of results) {
+    if (result.missing) {
+      process.stdout.write(`Not found: ${result.filePath}\n`);
+    } else if (result.changed) {
+      const verb = options.remove ? 'Removed agtive hooks from' : 'Updated';
+      process.stdout.write(`${verb} ${result.filePath}\n`);
+    } else {
+      process.stdout.write(`Unchanged: ${result.filePath}\n`);
+    }
+  }
+
+  return 0;
+}
+
+async function hookCommand(argv) {
+  try {
+    await executeHook(argv[0], argv[1]);
+  } catch {
+    return 0;
+  } finally {
+    process.stdout.write('{}\n');
+  }
+  return 0;
+}
+
 function parseShowArgs(argv) {
   let id = null;
   let latest = false;
@@ -411,6 +677,18 @@ export async function main(argv) {
 
     if (command === 'show') {
       return await showCommand(rest);
+    }
+
+    if (command === 'export') {
+      return await exportCommand(rest);
+    }
+
+    if (command === 'init') {
+      return await initCommand(rest);
+    }
+
+    if (command === 'hook') {
+      return await hookCommand(rest);
     }
 
     throw new CliError(`Unknown command: ${command}`);

@@ -32,6 +32,35 @@ Each index record includes `id`, `timestamp`, `agent`, `args`, `cwd`, `gitBranch
 | `AGTIVE_HOME` | Directory where the archive is stored | `~/.agtive` |
 | `AGTIVE_DEFAULT_AGENT` | Agent command used when `--agent` is omitted | _(none)_ |
 
+## Background hooks (zero-friction workflow)
+
+Install agtive hooks once, then keep using your agent normally. Every prompt and final response is captured in the background without changing the agent's behavior:
+
+```bash
+agtive init --global --agent all
+# or let agtive detect installed/configured agents:
+agtive init --global
+# project-local configuration (default):
+agtive init
+```
+
+Supported agents and config files:
+
+| Agent | Global config | Project config | Hook events |
+| --- | --- | --- | --- |
+| Gemini CLI | `~/.gemini/settings.json` | `.gemini/settings.json` | `BeforeAgent` / `AfterAgent` |
+| Codex | `~/.codex/hooks.json` | `.codex/hooks.json` | `UserPromptSubmit` / `Stop` |
+| Claude | `~/.claude/settings.json` | `.claude/settings.json` | `UserPromptSubmit` / `Stop` |
+
+`agtive init` safely merges its hooks into existing JSON configs, preserves other settings/hooks, and is idempotent (running it again does not duplicate entries). Use `--agent gemini|codex|claude|all` or `--all` to choose agents, `--global` for user configs, and `--remove` to remove only `agtive hook` entries:
+
+```bash
+agtive init --agent claude --global
+agtive init --global --agent all --remove
+```
+
+The internal `agtive hook <agent> <prompt|response>` command reads the hook event JSON from `stdin`, stays silent (prints `{}` to `stdout` and exits `0`), and records the turn under `~/.agtive/`. Hook warnings/errors are written only to `~/.agtive/hook-errors.log` so they never interrupt your agent session. Pending turns are tracked under `~/.agtive/pending/`.
+
 ## Usage
 
 ### Run an agent and archive the result
@@ -72,6 +101,18 @@ agtive show --latest --report-only
 ```
 
 `show` accepts a full ID or a unique prefix. With no ID it shows the latest run. By default it prints a metadata header, the full prompt, and the full report. `--prompt-only` outputs raw prompt text, and `--report-only` outputs raw report text.
+
+### Export archived runs
+
+```bash
+agtive export
+agtive export --stdout
+agtive export "failing test" --deep --output report.md
+agtive export --here --newest-first --limit 5
+agtive export --agent claude -o claude-history.md
+```
+
+`export` writes all matching runs into a single Markdown file, oldest-first by default. Pass `--newest-first` to reverse the order. Without `--output` / `-o`, it writes to `./agtive-history-<YYYY-MM-DD>.md`; the saved path is printed to `stderr`. Use `--stdout` to print the Markdown directly instead of writing a file. Filtering flags `--limit`, `--here`, `--agent`, and `--deep` behave like they do for `list`.
 
 ### Help
 

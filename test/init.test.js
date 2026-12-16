@@ -65,12 +65,14 @@ test('init defaults to all three agents and is idempotent', async () => {
     assert.equal(gemini.hooks.BeforeAgent[0].hooks[0].type, 'command');
 
     const codex = await readJson(codexPath);
+    assert.equal(codex.UserPromptSubmit, undefined);
+    assert.equal(codex.Stop, undefined);
     assert.equal(
-      codex.UserPromptSubmit[0].hooks[0].command,
+      codex.hooks.UserPromptSubmit[0].hooks[0].command,
       'agtive hook codex prompt',
     );
     assert.equal(
-      codex.Stop[0].hooks[0].command,
+      codex.hooks.Stop[0].hooks[0].command,
       'agtive hook codex response',
     );
 
@@ -107,8 +109,10 @@ test('init defaults to all three agents and is idempotent', async () => {
     assert.equal(geminiAgain.hooks.BeforeAgent.length, 1);
     assert.equal(geminiAgain.hooks.AfterAgent.length, 1);
     const codexAgain = await readJson(codexPath);
-    assert.equal(codexAgain.UserPromptSubmit.length, 1);
-    assert.equal(codexAgain.Stop.length, 1);
+    assert.equal(codexAgain.UserPromptSubmit, undefined);
+    assert.equal(codexAgain.Stop, undefined);
+    assert.equal(codexAgain.hooks.UserPromptSubmit.length, 1);
+    assert.equal(codexAgain.hooks.Stop.length, 1);
     const claudeAgain = await readJson(claudePath);
     assert.equal(claudeAgain.hooks.UserPromptSubmit.length, 1);
     assert.equal(claudeAgain.hooks.Stop.length, 1);
@@ -158,13 +162,15 @@ test('init merges into existing configs and --remove removes only agtive hooks',
       JSON.stringify(
         {
           custom: true,
-          UserPromptSubmit: [
-            {
-              hooks: [
-                { type: 'command', command: 'echo codex-existing-prompt' },
-              ],
-            },
-          ],
+          hooks: {
+            UserPromptSubmit: [
+              {
+                hooks: [
+                  { type: 'command', command: 'echo codex-existing-prompt' },
+                ],
+              },
+            ],
+          },
         },
         null,
         2,
@@ -213,16 +219,21 @@ test('init merges into existing configs and --remove removes only agtive hooks',
 
     const codex = await readJson(codexPath);
     assert.equal(codex.custom, true);
-    assert.equal(codex.UserPromptSubmit.length, 2);
+    assert.equal(codex.UserPromptSubmit, undefined);
+    assert.equal(codex.Stop, undefined);
+    assert.equal(codex.hooks.UserPromptSubmit.length, 2);
     assert.equal(
-      codex.UserPromptSubmit[0].hooks[0].command,
+      codex.hooks.UserPromptSubmit[0].hooks[0].command,
       'echo codex-existing-prompt',
     );
     assert.equal(
-      codex.UserPromptSubmit[1].hooks[0].command,
+      codex.hooks.UserPromptSubmit[1].hooks[0].command,
       'agtive hook codex prompt',
     );
-    assert.equal(codex.Stop[0].hooks[0].command, 'agtive hook codex response');
+    assert.equal(
+      codex.hooks.Stop[0].hooks[0].command,
+      'agtive hook codex response',
+    );
 
     const claude = await readJson(claudePath);
     assert.deepEqual(claude.permissions, { allow: ['Bash(git:*)'] });
@@ -245,7 +256,8 @@ test('init merges into existing configs and --remove removes only agtive hooks',
     const geminiRepeat = await readJson(geminiPath);
     assert.equal(geminiRepeat.hooks.BeforeAgent.length, 2);
     const codexRepeat = await readJson(codexPath);
-    assert.equal(codexRepeat.UserPromptSubmit.length, 2);
+    assert.equal(codexRepeat.UserPromptSubmit, undefined);
+    assert.equal(codexRepeat.hooks.UserPromptSubmit.length, 2);
     const claudeRepeat = await readJson(claudePath);
     assert.equal(claudeRepeat.hooks.Stop.length, 2);
 
@@ -270,12 +282,14 @@ test('init merges into existing configs and --remove removes only agtive hooks',
 
     const codexAfter = await readJson(codexPath);
     assert.equal(codexAfter.custom, true);
-    assert.equal(codexAfter.UserPromptSubmit.length, 1);
+    assert.equal(codexAfter.UserPromptSubmit, undefined);
+    assert.equal(codexAfter.Stop, undefined);
+    assert.equal(codexAfter.hooks.UserPromptSubmit.length, 1);
     assert.equal(
-      codexAfter.UserPromptSubmit[0].hooks[0].command,
+      codexAfter.hooks.UserPromptSubmit[0].hooks[0].command,
       'echo codex-existing-prompt',
     );
-    assert.equal(codexAfter.Stop, undefined);
+    assert.equal(codexAfter.hooks.Stop, undefined);
 
     const claudeAfter = await readJson(claudePath);
     assert.deepEqual(claudeAfter.permissions, { allow: ['Bash(git:*)'] });
@@ -336,8 +350,10 @@ test('init defaults to all agents, supports --global, targeted --remove, and mis
       geminiConfig.hooks.BeforeAgent[0].hooks[0].command,
       'agtive hook gemini prompt',
     );
+    assert.equal(codexConfig.UserPromptSubmit, undefined);
+    assert.equal(codexConfig.Stop, undefined);
     assert.equal(
-      codexConfig.UserPromptSubmit[0].hooks[0].command,
+      codexConfig.hooks.UserPromptSubmit[0].hooks[0].command,
       'agtive hook codex prompt',
     );
     assert.equal(
@@ -375,7 +391,7 @@ test('init defaults to all agents, supports --global, targeted --remove, and mis
   }
 });
 
-test('init keeps Codex events at root even with a legacy hooks wrapper', async () => {
+test('init writes Codex events under hooks and preserves existing entries', async () => {
   const { base, project } = await setupProject();
   try {
     const codexPath = path.join(project, '.codex', 'hooks.json');
@@ -419,17 +435,15 @@ test('init keeps Codex events at root even with a legacy hooks wrapper', async (
 
     const config = await readJson(codexPath);
     assert.equal(config.description, 'legacy codex config');
-    assert.equal(
-      config.UserPromptSubmit[0].hooks[0].command,
-      'agtive hook codex prompt',
-    );
-    assert.equal(
-      config.Stop[0].hooks[0].command,
-      'agtive hook codex response',
-    );
+    assert.equal(config.UserPromptSubmit, undefined);
+    assert.equal(config.Stop, undefined);
     assert.equal(
       config.hooks.UserPromptSubmit[0].hooks[0].command,
       'echo legacy-codex-prompt',
+    );
+    assert.equal(
+      config.hooks.UserPromptSubmit[1].hooks[0].command,
+      'agtive hook codex prompt',
     );
     assert.equal(
       config.hooks.Stop[0].hooks[0].command,
@@ -443,8 +457,8 @@ test('init keeps Codex events at root even with a legacy hooks wrapper', async (
     const repeat = runCli(['init', '--agent', 'codex'], { cwd: project });
     assert.equal(repeat.status, 0, repeat.stderr);
     const repeated = await readJson(codexPath);
-    assert.equal(repeated.UserPromptSubmit.length, 1);
-    assert.equal(repeated.Stop.length, 1);
+    assert.equal(repeated.hooks.UserPromptSubmit.length, 2);
+    assert.equal(repeated.hooks.Stop.length, 1);
 
     const removeResult = runCli(['init', '--remove', '--agent', 'codex'], {
       cwd: project,
@@ -464,7 +478,120 @@ test('init keeps Codex events at root even with a legacy hooks wrapper', async (
       removed.hooks.PreToolUse[0].hooks[0].command,
       'echo legacy-pretool',
     );
-    assert.ok(!(await fs.readFile(codexPath, 'utf8')).includes('agtive hook codex'));
+    assert.ok(
+      !(await fs.readFile(codexPath, 'utf8')).includes('agtive hook codex'),
+    );
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('init migrates legacy root-level Codex events into hooks', async () => {
+  const { base, project } = await setupProject();
+  try {
+    const codexPath = path.join(project, '.codex', 'hooks.json');
+    await fs.mkdir(path.dirname(codexPath), { recursive: true });
+    await fs.writeFile(
+      codexPath,
+      JSON.stringify(
+        {
+          description: 'previous build config',
+          hooks: {
+            UserPromptSubmit: [
+              {
+                hooks: [{ type: 'command', command: 'echo existing-prompt' }],
+              },
+            ],
+            Stop: [
+              {
+                hooks: [{ type: 'command', command: 'echo existing-stop' }],
+              },
+            ],
+            PreToolUse: [
+              {
+                matcher: 'Bash',
+                hooks: [{ type: 'command', command: 'echo existing-pretool' }],
+              },
+            ],
+          },
+          UserPromptSubmit: [
+            {
+              hooks: [
+                { type: 'command', command: 'agtive hook codex prompt' },
+              ],
+            },
+          ],
+          Stop: [
+            {
+              hooks: [
+                { type: 'command', command: 'agtive hook codex response' },
+              ],
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const initResult = runCli(['init', '--agent', 'codex'], { cwd: project });
+    assert.equal(initResult.status, 0, initResult.stderr);
+
+    const config = await readJson(codexPath);
+    assert.equal(config.description, 'previous build config');
+    assert.equal(config.UserPromptSubmit, undefined);
+    assert.equal(config.Stop, undefined);
+    assert.equal(config.hooks.UserPromptSubmit.length, 2);
+    assert.equal(
+      config.hooks.UserPromptSubmit[0].hooks[0].command,
+      'echo existing-prompt',
+    );
+    assert.equal(
+      config.hooks.UserPromptSubmit[1].hooks[0].command,
+      'agtive hook codex prompt',
+    );
+    assert.equal(config.hooks.Stop.length, 2);
+    assert.equal(
+      config.hooks.Stop[0].hooks[0].command,
+      'echo existing-stop',
+    );
+    assert.equal(
+      config.hooks.Stop[1].hooks[0].command,
+      'agtive hook codex response',
+    );
+    assert.equal(
+      config.hooks.PreToolUse[0].hooks[0].command,
+      'echo existing-pretool',
+    );
+
+    const repeat = runCli(['init', '--agent', 'codex'], { cwd: project });
+    assert.equal(repeat.status, 0, repeat.stderr);
+    const repeated = await readJson(codexPath);
+    assert.equal(repeated.hooks.UserPromptSubmit.length, 2);
+    assert.equal(repeated.hooks.Stop.length, 2);
+
+    const removeResult = runCli(['init', '--remove', '--agent', 'codex'], {
+      cwd: project,
+    });
+    assert.equal(removeResult.status, 0, removeResult.stderr);
+    const removed = await readJson(codexPath);
+    assert.equal(removed.description, 'previous build config');
+    assert.equal(removed.UserPromptSubmit, undefined);
+    assert.equal(removed.Stop, undefined);
+    assert.equal(removed.hooks.UserPromptSubmit.length, 1);
+    assert.equal(
+      removed.hooks.UserPromptSubmit[0].hooks[0].command,
+      'echo existing-prompt',
+    );
+    assert.equal(removed.hooks.Stop.length, 1);
+    assert.equal(
+      removed.hooks.Stop[0].hooks[0].command,
+      'echo existing-stop',
+    );
+    assert.ok(
+      !(await fs.readFile(codexPath, 'utf8')).includes('agtive hook codex'),
+    );
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }

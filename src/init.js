@@ -102,16 +102,60 @@ async function writeJsonConfig(filePath, config) {
 }
 
 function containerFor(config, def) {
-  if (def.container === 'settings') {
+  if (def.container === 'settings' || def.container === 'codex') {
     if (!isPlainObject(config.hooks)) config.hooks = {};
     return config.hooks;
   }
   return config;
 }
 
-function addRegistrations(config, def) {
-  const container = containerFor(config, def);
+function migrateCodexRootEvents(config, def) {
   let changed = false;
+
+  if (!isPlainObject(config.hooks)) {
+    config.hooks = {};
+    changed = true;
+  }
+
+  for (const { event } of def.registrations) {
+    if (!Object.prototype.hasOwnProperty.call(config, event)) continue;
+    const rootValue = config[event];
+    const rootItems =
+      rootValue === undefined
+        ? []
+        : Array.isArray(rootValue)
+          ? rootValue
+          : [rootValue];
+
+    let target = config.hooks[event];
+    if (target === undefined) {
+      target = [];
+    } else if (!Array.isArray(target)) {
+      target = [target];
+    }
+
+    const seen = new Set(target.map((item) => JSON.stringify(item)));
+    for (const item of rootItems) {
+      const serialized = JSON.stringify(item);
+      if (seen.has(serialized)) continue;
+      seen.add(serialized);
+      target.push(item);
+    }
+
+    config.hooks[event] = target;
+    delete config[event];
+    changed = true;
+  }
+
+  return changed;
+}
+
+function addRegistrations(config, def) {
+  let changed = false;
+  if (def.container === 'codex') {
+    changed = migrateCodexRootEvents(config, def) || changed;
+  }
+  const container = containerFor(config, def);
 
   for (const { event, command } of def.registrations) {
     let list = container[event];
@@ -193,11 +237,12 @@ function removeRegistrations(config, def) {
   let changed = false;
   const containers = [];
 
-  if (def.container === 'settings') {
-    if (isPlainObject(config.hooks)) containers.push(config.hooks);
-  } else {
-    containers.push(config);
-    if (isPlainObject(config.hooks)) containers.push(config.hooks);
+  if (def.container === 'codex') {
+    changed = migrateCodexRootEvents(config, def) || changed;
+  }
+
+  if (isPlainObject(config.hooks)) {
+    containers.push(config.hooks);
   }
 
   for (const container of containers) {

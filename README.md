@@ -37,11 +37,12 @@ Each index record includes `id`, `timestamp`, `agent`, `args`, `cwd`, `gitBranch
 Install agtive hooks once, then keep using your agent normally. Every prompt and final response is captured in the background without changing the agent's behavior:
 
 ```bash
-agtive init --global --agent all
-# or let agtive detect installed/configured agents:
+# configure all supported agents globally (gemini, codex, claude)
 agtive init --global
-# project-local configuration (default):
+# configure all supported agents for this project (default)
 agtive init
+# target one agent explicitly
+agtive init --global --agent claude
 ```
 
 Supported agents and config files:
@@ -52,11 +53,12 @@ Supported agents and config files:
 | Codex | `~/.codex/hooks.json` | `.codex/hooks.json` | `UserPromptSubmit` / `Stop` |
 | Claude | `~/.claude/settings.json` | `.claude/settings.json` | `UserPromptSubmit` / `Stop` |
 
-`agtive init` safely merges its hooks into existing JSON configs, preserves other settings/hooks, and is idempotent (running it again does not duplicate entries). Use `--agent gemini|codex|claude|all` or `--all` to choose agents, `--global` for user configs, and `--remove` to remove only `agtive hook` entries:
+Running `agtive init` with no arguments configures all supported agents (`gemini`, `codex`, and `claude`) in the chosen scope (project-local by default, or global with `--global`). It safely creates missing directories/files, merges its hooks into existing JSON configs, preserves other settings/hooks, and is idempotent (running it again does not duplicate entries). Use `--agent gemini|codex|claude|all` to target specific agents, and `--remove` to remove only `agtive hook` entries:
 
 ```bash
 agtive init --agent claude --global
-agtive init --global --agent all --remove
+agtive init --global --remove
+agtive init --remove --agent codex
 ```
 
 The internal `agtive hook <agent> <prompt|response>` command reads the hook event JSON from `stdin`, stays silent (prints `{}` to `stdout` and exits `0`), and records the turn under `~/.agtive/`. Hook warnings/errors are written only to `~/.agtive/hook-errors.log` so they never interrupt your agent session. Pending turns are tracked under `~/.agtive/pending/`.

@@ -1,4 +1,3 @@
-import { accessSync, constants, existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -62,59 +61,14 @@ function configFileFor(agent, { global = false, cwd, home } = {}) {
   return path.join(root, def.directory, def.fileName);
 }
 
-function isExecutable(filePath) {
-  try {
-    accessSync(filePath, constants.X_OK);
-    return true;
-  } catch {
-    return false;
+export function resolveInitAgents({ agent = null, all = false } = {}) {
+  if (all || agent === 'all' || !agent) return [...AGENT_ORDER];
+  if (!AGENT_ORDER.includes(agent)) {
+    throw new Error(
+      `Unsupported agent "${agent}". Expected gemini, codex, claude, or all.`,
+    );
   }
-}
-
-function binaryExists(name, env) {
-  const pathEnv = env.PATH;
-  if (!pathEnv) return false;
-  for (const directory of pathEnv.split(path.delimiter)) {
-    if (!directory) continue;
-    if (isExecutable(path.join(directory, name))) return true;
-  }
-  return false;
-}
-
-function isAgentDetected(agent, targets, env) {
-  const configPath = targets[agent];
-  if (existsSync(configPath)) return true;
-  if (existsSync(path.dirname(configPath))) return true;
-  return binaryExists(agent, env);
-}
-
-export function resolveInitAgents({
-  agent = null,
-  all = false,
-  global = false,
-  cwd = process.cwd(),
-  home = os.homedir(),
-  env = process.env,
-} = {}) {
-  if (all || agent === 'all') return [...AGENT_ORDER];
-  if (agent) {
-    if (!AGENT_ORDER.includes(agent)) {
-      throw new Error(
-        `Unsupported agent "${agent}". Expected gemini, codex, claude, or all.`,
-      );
-    }
-    return [agent];
-  }
-  const targets = Object.fromEntries(
-    AGENT_ORDER.map((name) => [
-      name,
-      configFileFor(name, { global, cwd, home }),
-    ]),
-  );
-  const detected = AGENT_ORDER.filter((name) =>
-    isAgentDetected(name, targets, env),
-  );
-  return detected.length > 0 ? detected : [...AGENT_ORDER];
+  return [agent];
 }
 
 async function readJsonConfig(filePath) {
@@ -150,13 +104,6 @@ async function writeJsonConfig(filePath, config) {
 function containerFor(config, def) {
   if (def.container === 'settings') {
     if (!isPlainObject(config.hooks)) config.hooks = {};
-    return config.hooks;
-  }
-
-  const rootHasManagedEvent = def.registrations.some(({ event }) =>
-    Object.prototype.hasOwnProperty.call(config, event),
-  );
-  if (!rootHasManagedEvent && isPlainObject(config.hooks)) {
     return config.hooks;
   }
   return config;
@@ -292,9 +239,8 @@ export async function initConfigs({
   remove = false,
   cwd = process.cwd(),
   home = os.homedir(),
-  env = process.env,
 } = {}) {
-  const agents = resolveInitAgents({ agent, all, global, cwd, home, env });
+  const agents = resolveInitAgents({ agent, all });
   const results = [];
 
   for (const name of agents) {

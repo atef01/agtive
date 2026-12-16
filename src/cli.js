@@ -66,9 +66,11 @@ Options:
     --newest-first       Order entries newest-first (default: oldest-first).
   init:
     --agent <name>    Configure one agent: gemini, codex, claude, or all.
-    --all             Configure all three agents.
+                      Without --agent, init configures all supported agents.
+    --all             Configure all three agents (same as the default).
     --global          Update user-global configs instead of project-local ones.
     --remove          Remove only agtive hook entries from the selected configs.
+                      Without --agent, --remove cleans up all supported agents.
 
 Environment:
   AGTIVE_HOME             Archive directory (default: ~/.agtive)

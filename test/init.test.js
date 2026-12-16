@@ -40,10 +40,10 @@ async function setupProject() {
   return { base, project };
 }
 
-test('init registers all three agents and is idempotent', async () => {
+test('init defaults to all three agents and is idempotent', async () => {
   const { base, project } = await setupProject();
   try {
-    const first = runCli(['init', '--agent', 'all'], { cwd: project });
+    const first = runCli(['init'], { cwd: project });
     assert.equal(first.status, 0, first.stderr);
 
     const geminiPath = path.join(project, '.gemini', 'settings.json');
@@ -90,7 +90,7 @@ test('init registers all three agents and is idempotent', async () => {
       fs.readFile(claudePath, 'utf8'),
     ]);
 
-    const second = runCli(['init', '--all'], { cwd: project });
+    const second = runCli(['init'], { cwd: project });
     assert.equal(second.status, 0, second.stderr);
     assert.match(second.stdout, /Unchanged:/);
 
@@ -249,7 +249,7 @@ test('init merges into existing configs and --remove removes only agtive hooks',
     const claudeRepeat = await readJson(claudePath);
     assert.equal(claudeRepeat.hooks.Stop.length, 2);
 
-    const removeResult = runCli(['init', '--agent', 'all', '--remove'], {
+    const removeResult = runCli(['init', '--remove'], {
       cwd: project,
     });
     assert.equal(removeResult.status, 0, removeResult.stderr);
@@ -295,12 +295,12 @@ test('init merges into existing configs and --remove removes only agtive hooks',
   }
 });
 
-test('init supports --global, auto-detection, and missing files on --remove', async () => {
+test('init defaults to all agents, supports --global, targeted --remove, and missing files', async () => {
   const { base, project } = await setupProject();
   const home = path.join(base, 'home');
-  const fakeBin = path.join(base, 'bin');
+  const emptyBin = path.join(base, 'bin');
   await fs.mkdir(home, { recursive: true });
-  await fs.mkdir(fakeBin, { recursive: true });
+  await fs.mkdir(emptyBin, { recursive: true });
   try {
     const globalResult = runCli(['init', '--agent', 'gemini', '--global'], {
       cwd: project,
@@ -317,22 +317,51 @@ test('init supports --global, auto-detection, and missing files on --remove', as
       fs.access(path.join(project, '.gemini', 'settings.json')),
     );
 
-    await fs.writeFile(
-      path.join(fakeBin, 'gemini'),
-      '#!/bin/sh\nexit 0\n',
-      { mode: 0o755 },
-    );
-    await fs.mkdir(path.join(project, '.claude'), { recursive: true });
-
-    const detected = runCli(['init'], {
+    const defaultInit = runCli(['init'], {
       cwd: project,
-      env: { HOME: path.join(base, 'empty-home'), PATH: fakeBin },
+      env: { HOME: path.join(base, 'empty-home'), PATH: emptyBin },
     });
-    assert.equal(detected.status, 0, detected.stderr);
-    await fs.access(path.join(project, '.gemini', 'settings.json'));
-    await fs.access(path.join(project, '.claude', 'settings.json'));
-    await assert.rejects(
-      fs.access(path.join(project, '.codex', 'hooks.json')),
+    assert.equal(defaultInit.status, 0, defaultInit.stderr);
+    const projectGemini = path.join(project, '.gemini', 'settings.json');
+    const projectCodex = path.join(project, '.codex', 'hooks.json');
+    const projectClaude = path.join(project, '.claude', 'settings.json');
+    await fs.access(projectGemini);
+    await fs.access(projectCodex);
+    await fs.access(projectClaude);
+
+    const geminiConfig = await readJson(projectGemini);
+    const codexConfig = await readJson(projectCodex);
+    const claudeConfig = await readJson(projectClaude);
+    assert.equal(
+      geminiConfig.hooks.BeforeAgent[0].hooks[0].command,
+      'agtive hook gemini prompt',
+    );
+    assert.equal(
+      codexConfig.UserPromptSubmit[0].hooks[0].command,
+      'agtive hook codex prompt',
+    );
+    assert.equal(
+      claudeConfig.hooks.Stop[0].hooks[0].command,
+      'agtive hook claude response',
+    );
+
+    const removeCodex = runCli(['init', '--remove', '--agent', 'codex'], {
+      cwd: project,
+      env: { HOME: path.join(base, 'empty-home'), PATH: emptyBin },
+    });
+    assert.equal(removeCodex.status, 0, removeCodex.stderr);
+    const codexAfter = await readJson(projectCodex);
+    assert.equal(codexAfter.UserPromptSubmit, undefined);
+    assert.equal(codexAfter.Stop, undefined);
+    const geminiAfter = await readJson(projectGemini);
+    const claudeAfter = await readJson(projectClaude);
+    assert.equal(
+      geminiAfter.hooks.BeforeAgent[0].hooks[0].command,
+      'agtive hook gemini prompt',
+    );
+    assert.equal(
+      claudeAfter.hooks.Stop[0].hooks[0].command,
+      'agtive hook claude response',
     );
 
     const removeMissing = runCli(
@@ -341,6 +370,101 @@ test('init supports --global, auto-detection, and missing files on --remove', as
     );
     assert.equal(removeMissing.status, 0, removeMissing.stderr);
     assert.match(removeMissing.stdout, /Not found:/);
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('init keeps Codex events at root even with a legacy hooks wrapper', async () => {
+  const { base, project } = await setupProject();
+  try {
+    const codexPath = path.join(project, '.codex', 'hooks.json');
+    await fs.mkdir(path.dirname(codexPath), { recursive: true });
+    await fs.writeFile(
+      codexPath,
+      JSON.stringify(
+        {
+          description: 'legacy codex config',
+          hooks: {
+            UserPromptSubmit: [
+              {
+                hooks: [
+                  { type: 'command', command: 'echo legacy-codex-prompt' },
+                ],
+              },
+            ],
+            Stop: [
+              {
+                hooks: [
+                  { type: 'command', command: 'agtive hook codex response' },
+                ],
+              },
+            ],
+            PreToolUse: [
+              {
+                matcher: 'Bash',
+                hooks: [{ type: 'command', command: 'echo legacy-pretool' }],
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    );
+
+    const initResult = runCli(['init', '--agent', 'codex'], { cwd: project });
+    assert.equal(initResult.status, 0, initResult.stderr);
+
+    const config = await readJson(codexPath);
+    assert.equal(config.description, 'legacy codex config');
+    assert.equal(
+      config.UserPromptSubmit[0].hooks[0].command,
+      'agtive hook codex prompt',
+    );
+    assert.equal(
+      config.Stop[0].hooks[0].command,
+      'agtive hook codex response',
+    );
+    assert.equal(
+      config.hooks.UserPromptSubmit[0].hooks[0].command,
+      'echo legacy-codex-prompt',
+    );
+    assert.equal(
+      config.hooks.Stop[0].hooks[0].command,
+      'agtive hook codex response',
+    );
+    assert.equal(
+      config.hooks.PreToolUse[0].hooks[0].command,
+      'echo legacy-pretool',
+    );
+
+    const repeat = runCli(['init', '--agent', 'codex'], { cwd: project });
+    assert.equal(repeat.status, 0, repeat.stderr);
+    const repeated = await readJson(codexPath);
+    assert.equal(repeated.UserPromptSubmit.length, 1);
+    assert.equal(repeated.Stop.length, 1);
+
+    const removeResult = runCli(['init', '--remove', '--agent', 'codex'], {
+      cwd: project,
+    });
+    assert.equal(removeResult.status, 0, removeResult.stderr);
+
+    const removed = await readJson(codexPath);
+    assert.equal(removed.description, 'legacy codex config');
+    assert.equal(removed.UserPromptSubmit, undefined);
+    assert.equal(removed.Stop, undefined);
+    assert.equal(
+      removed.hooks.UserPromptSubmit[0].hooks[0].command,
+      'echo legacy-codex-prompt',
+    );
+    assert.equal(removed.hooks.Stop, undefined);
+    assert.equal(
+      removed.hooks.PreToolUse[0].hooks[0].command,
+      'echo legacy-pretool',
+    );
+    assert.ok(!(await fs.readFile(codexPath, 'utf8')).includes('agtive hook codex'));
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }

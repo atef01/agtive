@@ -241,6 +241,8 @@ test('help prints usage for all commands', () => {
   assert.match(result.stdout, /agtive show/);
   assert.match(result.stdout, /--prompt-only/);
   assert.match(result.stdout, /--report-only/);
+  assert.match(result.stdout, /agtive init/);
+  assert.match(result.stdout, /configures all supported agents/);
   assert.match(result.stdout, /AGTIVE_HOME/);
   assert.match(result.stdout, /AGTIVE_DEFAULT_AGENT/);
 });

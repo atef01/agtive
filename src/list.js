@@ -42,7 +42,8 @@ export async function listRuns({
 
   for (const record of newestFirst) {
     if (here) {
-      const recordCwd = path.resolve(String(record.cwd ?? ''));
+      if (typeof record.cwd !== 'string' || !record.cwd) continue;
+      const recordCwd = path.resolve(record.cwd);
       if (recordCwd !== currentCwd) continue;
     }
 
@@ -55,7 +56,12 @@ export async function listRuns({
         .toLowerCase()
         .includes(needle);
       let reportMatch = false;
-      if (!promptMatch && deep && record.reportFile) {
+      if (
+        !promptMatch &&
+        deep &&
+        typeof record.reportFile === 'string' &&
+        record.reportFile
+      ) {
         const report = await readReport(record.reportFile, home);
         if (report && report.toLowerCase().includes(needle)) {
           reportMatch = true;

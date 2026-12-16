@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeFileAtomic } from './storage.js';
 
 const AGENT_ORDER = ['gemini', 'codex', 'claude'];
 const AGTIVE_SCRIPT_PATH = fileURLToPath(
@@ -137,17 +138,18 @@ async function readJsonConfig(filePath) {
 }
 
 async function writeJsonConfig(filePath, config) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  await fs.writeFile(
-    filePath,
-    `${JSON.stringify(config, null, 2)}\n`,
-    'utf8',
-  );
+  await writeFileAtomic(filePath, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+function validateHooksShape(config, filePath) {
+  if (config.hooks !== undefined && !isPlainObject(config.hooks)) {
+    throw new Error(`Expected "hooks" to be a JSON object in ${filePath}`);
+  }
 }
 
 function containerFor(config, def) {
   if (def.container === 'settings' || def.container === 'codex') {
-    if (!isPlainObject(config.hooks)) config.hooks = {};
+    if (config.hooks === undefined) config.hooks = {};
     return config.hooks;
   }
   return config;
@@ -155,14 +157,17 @@ function containerFor(config, def) {
 
 function migrateCodexRootEvents(config, def) {
   let changed = false;
+  const presentEvents = def.registrations.filter(({ event }) =>
+    Object.prototype.hasOwnProperty.call(config, event),
+  );
+  if (!presentEvents.length) return false;
 
-  if (!isPlainObject(config.hooks)) {
+  if (config.hooks === undefined) {
     config.hooks = {};
     changed = true;
   }
 
-  for (const { event } of def.registrations) {
-    if (!Object.prototype.hasOwnProperty.call(config, event)) continue;
+  for (const { event } of presentEvents) {
     const rootValue = config[event];
     const rootItems =
       rootValue === undefined
@@ -349,6 +354,7 @@ export async function initConfigs({
         continue;
       }
       const config = await readJsonConfig(filePath);
+      validateHooksShape(config, filePath);
       const changed = removeRegistrations(config, def);
       if (changed) await writeJsonConfig(filePath, config);
       results.push({ agent: name, filePath, changed, missing: false });
@@ -356,6 +362,7 @@ export async function initConfigs({
     }
 
     const config = await readJsonConfig(filePath);
+    validateHooksShape(config, filePath);
     const changed = addRegistrations(config, def);
     if (changed) await writeJsonConfig(filePath, config);
     results.push({ agent: name, filePath, changed, missing: false });

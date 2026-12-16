@@ -12,8 +12,12 @@ export async function resolveRun({
     return null;
   }
 
-  if (latest || !id) {
+  if (latest || id === null) {
     return records[records.length - 1];
+  }
+
+  if (typeof id !== 'string' || !id) {
+    return null;
   }
 
   const exact = records.find((record) => record.id === id);
@@ -72,6 +76,6 @@ export function formatRunShow(record, report) {
 }
 
 export async function loadRunReport(record, home = getAgtiveHome()) {
-  if (!record.reportFile) return null;
+  if (typeof record.reportFile !== 'string' || !record.reportFile) return null;
   return readReport(record.reportFile, home);
 }

@@ -366,6 +366,101 @@ test('hook is silent and logs malformed payloads to hook-errors.log', async () =
     const invalidAgent = runHook('unknown', 'prompt', {}, { cwd: work, home });
     assert.equal(invalidAgent.status, 0);
     assert.equal(invalidAgent.stdout, '{}\n');
+
+    const emptyPayload = runHook('gemini', 'prompt', '', { cwd: work, home });
+    assert.equal(emptyPayload.status, 0);
+    assert.equal(emptyPayload.stdout, '{}\n');
+    assert.equal(emptyPayload.stderr, '');
+    assert.match(
+      await fs.readFile(path.join(home, 'hook-errors.log'), 'utf8'),
+      /Empty hook payload/,
+    );
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('hook prunes pending files older than 24 hours', async () => {
+  const { base, home, work } = await setup();
+  try {
+    const pendingDir = path.join(home, 'pending');
+    await fs.mkdir(pendingDir, { recursive: true });
+    const stalePath = path.join(pendingDir, 'claude_stale-session.json');
+    const freshPath = path.join(pendingDir, 'gemini_fresh-session.json');
+    await fs.writeFile(stalePath, '{"stale":true}\n', 'utf8');
+    await fs.writeFile(freshPath, '{"fresh":true}\n', 'utf8');
+    const now = Date.now();
+    const staleTime = new Date(now - 25 * 60 * 60 * 1000);
+    const freshTime = new Date(now - 60 * 60 * 1000);
+    await fs.utimes(stalePath, staleTime, staleTime);
+    await fs.utimes(freshPath, freshTime, freshTime);
+
+    const result = runHook(
+      'gemini',
+      'prompt',
+      {
+        session_id: 'new-session',
+        cwd: work,
+        prompt: 'fresh prompt',
+      },
+      { cwd: work, home },
+    );
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, '{}\n');
+    assert.equal(result.stderr, '');
+    await assert.rejects(fs.access(stalePath));
+    await fs.access(freshPath);
+    await fs.access(path.join(pendingDir, 'gemini_new-session.json'));
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('hook falls back to transcript when direct report fields are empty', async () => {
+  const { base, home, work } = await setup();
+  try {
+    const transcriptPath = path.join(base, 'fallback-transcript.jsonl');
+    await fs.writeFile(
+      transcriptPath,
+      [
+        JSON.stringify({
+          type: 'user',
+          message: { role: 'user', content: 'fallback transcript prompt' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Fallback transcript report' }],
+          },
+        }),
+      ].join('\n'),
+      'utf8',
+    );
+
+    const result = runHook(
+      'claude',
+      'response',
+      {
+        session_id: 'empty-fields-1',
+        cwd: work,
+        transcript_path: transcriptPath,
+        last_assistant_message: '   ',
+        prompt_response: '',
+      },
+      { cwd: work, home },
+    );
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, '{}\n');
+    assert.equal(result.stderr, '');
+
+    const records = await readRecords(home);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].prompt, 'fallback transcript prompt');
+    assert.equal(
+      await fs.readFile(path.join(home, records[0].reportFile), 'utf8'),
+      'Fallback transcript report',
+    );
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }

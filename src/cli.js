@@ -72,9 +72,11 @@ Options:
     --remove          Remove only agtive hook entries from the selected configs.
                       Without --agent, --remove cleans up all supported agents.
 
-Codex hooks:
-  Project-level Codex hooks require the project to be trusted. After init,
-  run /hooks inside Codex to review and trust the new agtive hooks.
+Agent hooks:
+  Codex project hooks require trusting the project and running /hooks inside
+  Codex to review and trust the new hooks. Claude Code project hooks require
+  accepting the workspace trust dialog. Gemini CLI project hooks require
+  trusting the folder via its trust prompt or /permissions.
 
 Environment:
   AGTIVE_HOME             Archive directory (default: ~/.agtive)
@@ -125,16 +127,25 @@ function parseRunArgs(argv) {
     }
 
     if (arg === '--agent') {
-      if (index + 1 >= argv.length) {
+      const value = argv[index + 1];
+      if (
+        value === undefined ||
+        !value.trim() ||
+        value.startsWith('-')
+      ) {
         throw new CliError('Missing value for --agent');
       }
-      agent = argv[index + 1];
+      agent = value;
       index += 1;
       continue;
     }
 
     if (arg.startsWith('--agent=')) {
-      agent = arg.slice('--agent='.length);
+      const value = arg.slice('--agent='.length);
+      if (!value.trim()) {
+        throw new CliError('Missing value for --agent');
+      }
+      agent = value;
       continue;
     }
 
@@ -238,6 +249,12 @@ async function runCommand(argv) {
     }
   }
 
+  if (typeof prompt !== 'string' || !prompt.trim()) {
+    throw new CliError(
+      'No prompt provided. Pass a prompt argument or pipe text via stdin.',
+    );
+  }
+
   const { exitCode } = await executeRun({
     agent: agent.trim(),
     args,
@@ -294,7 +311,7 @@ function parseListArgs(argv) {
     if (arg === '--agent' || arg.startsWith('--agent=')) {
       const value =
         arg === '--agent' ? argv[++index] : arg.slice('--agent='.length);
-      if (value === undefined || !value) {
+      if (value === undefined || !value || value.startsWith('-')) {
         throw new CliError('Missing value for --agent');
       }
       agent = value;
@@ -379,7 +396,7 @@ function parseExportArgs(argv) {
 
     if (arg === '--output' || arg === '-o') {
       const value = argv[++index];
-      if (value === undefined || !value) {
+      if (value === undefined || !value || value.startsWith('-')) {
         throw new CliError(`Missing value for ${arg}`);
       }
       output = value;
@@ -410,7 +427,7 @@ function parseExportArgs(argv) {
     if (arg === '--agent' || arg.startsWith('--agent=')) {
       const value =
         arg === '--agent' ? argv[++index] : arg.slice('--agent='.length);
-      if (value === undefined || !value) {
+      if (value === undefined || !value || value.startsWith('-')) {
         throw new CliError('Missing value for --agent');
       }
       agent = value;
@@ -441,6 +458,10 @@ async function exportCommand(argv) {
   if (options.help) {
     process.stdout.write(HELP_TEXT);
     return 0;
+  }
+
+  if (options.stdout && options.output !== null) {
+    throw new CliError('Cannot combine --stdout with --output.');
   }
 
   const result = await exportRuns({
@@ -496,10 +517,10 @@ function parseInitArgs(argv) {
     if (arg === '--agent' || arg.startsWith('--agent=')) {
       const value =
         arg === '--agent' ? argv[++index] : arg.slice('--agent='.length);
-      if (
-        value === undefined ||
-        !['gemini', 'codex', 'claude', 'all'].includes(value)
-      ) {
+      if (value === undefined || !value || value.startsWith('-')) {
+        throw new CliError('Missing value for --agent');
+      }
+      if (!['gemini', 'codex', 'claude', 'all'].includes(value)) {
         throw new CliError(
           'Invalid value for --agent; expected gemini, codex, claude, or all.',
         );
@@ -525,6 +546,10 @@ async function initCommand(argv) {
     return 0;
   }
 
+  if (options.all && options.agent) {
+    throw new CliError('Cannot combine --all with --agent.');
+  }
+
   const results = await initConfigs({
     agent: options.agent,
     all: options.all,
@@ -543,11 +568,25 @@ async function initCommand(argv) {
     }
   }
 
-  const includesCodex = results.some((result) => result.agent === 'codex');
-  if (!options.remove && includesCodex) {
-    process.stdout.write(
-      'Codex hint: Make sure the project is trusted (for project-level hooks), then run /hooks inside Codex to review and trust the new agtive hooks.\n',
-    );
+  const includesAgent = (name) =>
+    results.some((result) => result.agent === name);
+
+  if (!options.remove) {
+    if (includesAgent('codex')) {
+      process.stdout.write(
+        'Codex hint: Make sure the project is trusted (for project-level hooks), then run /hooks inside Codex to review and trust the new agtive hooks.\n',
+      );
+    }
+    if (!options.global && includesAgent('claude')) {
+      process.stdout.write(
+        'Claude Code hint: If project hooks do not fire, accept the workspace trust dialog when opening this folder.\n',
+      );
+    }
+    if (!options.global && includesAgent('gemini')) {
+      process.stdout.write(
+        'Gemini CLI hint: If project hooks do not fire, trust this folder via the folder trust prompt or /permissions inside Gemini CLI.\n',
+      );
+    }
   }
 
   return 0;
@@ -637,13 +676,18 @@ async function showCommand(argv) {
     throw new CliError('Cannot combine --prompt-only and --report-only.');
   }
 
+  if (options.latest && options.id !== null) {
+    throw new CliError('Cannot combine --latest with an explicit run id.');
+  }
+
   const record = await resolveRun({
     id: options.id,
     latest: options.latest,
   });
 
   if (!record) {
-    const target = options.id ? `matching "${options.id}"` : 'in the archive';
+    const target =
+      options.id !== null ? `matching "${options.id}"` : 'in the archive';
     throw new CliError(`No run found ${target}.`);
   }
 

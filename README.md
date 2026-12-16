@@ -61,9 +61,15 @@ agtive init --global --remove
 agtive init --remove --agent codex
 ```
 
-**Codex trust and approval:** Codex project-level hooks only load for trusted projects and require approval. After running `agtive init` for Codex, make sure the project is trusted, then run `/hooks` inside Codex to review and trust the new `agtive` hooks (global hooks may also require review via `/hooks`). Generated hook commands use the resolved absolute `node` executable and `agtive` script path so they still work when hook subshells have a minimal `PATH`; `--remove` recognizes both legacy bare `agtive hook ...` entries and full-path commands.
+**Workspace and folder trust:** Project-level hooks only fire after the agent trusts the folder:
 
-The internal `agtive hook <agent> <prompt|response>` command reads the hook event JSON from `stdin`, stays silent (prints `{}` to `stdout` and exits `0`), and records the turn under `~/.agtive/`. Hook warnings/errors are written only to `~/.agtive/hook-errors.log` so they never interrupt your agent session. Pending turns are tracked under `~/.agtive/pending/`.
+- **Codex:** project-level hooks only load for trusted projects and require approval. After `agtive init`, make sure the project is trusted, then run `/hooks` inside Codex to review and trust the new `agtive` hooks (global hooks may also require review via `/hooks`).
+- **Claude Code:** if project hooks do not fire, accept the workspace trust dialog when opening the folder.
+- **Gemini CLI:** if project hooks do not fire, trust the folder via the folder trust prompt or `/permissions` inside Gemini CLI.
+
+Generated hook commands use the resolved absolute `node` executable and `agtive` script path so they still work when hook subshells have a minimal `PATH`; `--remove` recognizes both legacy bare `agtive hook ...` entries and full-path commands.
+
+The internal `agtive hook <agent> <prompt|response>` command reads the hook event JSON from `stdin`, stays silent (prints `{}` to `stdout` and exits `0`), and records the turn under `~/.agtive/`. Hook warnings/errors are written only to `~/.agtive/hook-errors.log` so they never interrupt your agent session. Pending turns are tracked under `~/.agtive/pending/`; stale pending files older than 24 hours are pruned automatically whenever a hook runs.
 
 ## Usage
 

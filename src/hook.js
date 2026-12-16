@@ -4,10 +4,16 @@ import path from 'node:path';
 import { getAgtiveHome } from './paths.js';
 import { stripAnsi } from './ansi.js';
 import { getGitBranch } from './git.js';
-import { appendRecord, createRunId, writeReport } from './storage.js';
+import {
+  appendRecord,
+  createRunId,
+  writeFileAtomic,
+  writeReport,
+} from './storage.js';
 
 const AGENTS = new Set(['gemini', 'codex', 'claude']);
 const STAGES = new Set(['prompt', 'response']);
+const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -17,10 +23,14 @@ function nonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
 }
 
+function hasText(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
 function extractPrompt(payload) {
-  if (nonEmptyString(payload.prompt)) return payload.prompt;
-  if (nonEmptyString(payload.user_prompt)) return payload.user_prompt;
-  if (isPlainObject(payload.input) && nonEmptyString(payload.input.prompt)) {
+  if (hasText(payload.prompt)) return payload.prompt;
+  if (hasText(payload.user_prompt)) return payload.user_prompt;
+  if (isPlainObject(payload.input) && hasText(payload.input.prompt)) {
     return payload.input.prompt;
   }
   return '';
@@ -51,18 +61,18 @@ function extractTextFromContent(content) {
     const parts = [];
     for (const block of content) {
       if (typeof block === 'string') {
-        if (block) parts.push(block);
+        if (hasText(block)) parts.push(block);
         continue;
       }
       if (!isPlainObject(block)) continue;
       if (block.type === 'tool_result') continue;
       if (typeof block.text === 'string') {
-        if (block.text) parts.push(block.text);
+        if (hasText(block.text)) parts.push(block.text);
       } else if (typeof block.content === 'string') {
-        if (block.content) parts.push(block.content);
+        if (hasText(block.content)) parts.push(block.content);
       } else if (Array.isArray(block.content)) {
         const nested = extractTextFromContent(block.content);
-        if (nested) parts.push(nested);
+        if (hasText(nested)) parts.push(nested);
       }
     }
     return parts.join('\n');
@@ -109,10 +119,10 @@ function entryText(entry) {
   ];
   for (const candidate of candidates) {
     if (typeof candidate === 'string') {
-      if (candidate) return candidate;
+      if (hasText(candidate)) return candidate;
     } else if (Array.isArray(candidate) || isPlainObject(candidate)) {
       const text = extractTextFromContent(candidate);
-      if (text) return text;
+      if (hasText(text)) return text;
     }
   }
   return '';
@@ -173,19 +183,54 @@ function latestAssistantReportFromTranscript(entries) {
 
 function extractReportFromPayload(payload, agent) {
   if (agent === 'gemini') {
-    if (nonEmptyString(payload.prompt_response)) {
+    if (hasText(payload.prompt_response)) {
       return payload.prompt_response;
     }
-    if (nonEmptyString(payload.response)) return payload.response;
+    if (hasText(payload.response)) return payload.response;
   }
-  if (nonEmptyString(payload.last_assistant_message)) {
+  if (hasText(payload.last_assistant_message)) {
     return payload.last_assistant_message;
   }
-  if (nonEmptyString(payload.response)) return payload.response;
-  if (nonEmptyString(payload.prompt_response)) {
+  if (hasText(payload.response)) return payload.response;
+  if (hasText(payload.prompt_response)) {
     return payload.prompt_response;
   }
   return null;
+}
+
+async function pruneStalePending(home, now = Date.now()) {
+  const pendingDir = path.join(home, 'pending');
+  let entries;
+  try {
+    entries = await fs.readdir(pendingDir, { withFileTypes: true });
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return 0;
+    await logHookError(
+      home,
+      `Failed to read pending directory ${pendingDir}: ${error.message}`,
+    );
+    return 0;
+  }
+
+  let removed = 0;
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const filePath = path.join(pendingDir, entry.name);
+    try {
+      const stats = await fs.stat(filePath);
+      if (now - stats.mtimeMs > PENDING_MAX_AGE_MS) {
+        await fs.rm(filePath, { force: true });
+        removed += 1;
+      }
+    } catch (error) {
+      if (error && error.code === 'ENOENT') continue;
+      await logHookError(
+        home,
+        `Failed to prune pending file ${filePath}: ${error.message}`,
+      );
+    }
+  }
+  return removed;
 }
 
 export async function logHookError(home, message) {
@@ -203,8 +248,6 @@ async function handlePrompt(agent, payload, { home }) {
   const sessionId = resolveSessionId(payload, agent, cwd);
   const prompt = extractPrompt(payload);
   const pendingPath = pendingPathFor(home, agent, sessionId);
-
-  await fs.mkdir(path.dirname(pendingPath), { recursive: true });
   const pending = {
     sessionId,
     agent,
@@ -213,7 +256,7 @@ async function handlePrompt(agent, payload, { home }) {
     startedAt: Date.now(),
     timestamp: new Date().toISOString(),
   };
-  await fs.writeFile(pendingPath, `${JSON.stringify(pending, null, 2)}\n`, 'utf8');
+  await writeFileAtomic(pendingPath, `${JSON.stringify(pending, null, 2)}\n`);
 }
 
 async function handleResponse(agent, payload, { home }) {
@@ -264,21 +307,21 @@ async function handleResponse(agent, payload, { home }) {
       : null;
 
   let prompt = '';
-  if (pending && nonEmptyString(pending.prompt)) prompt = pending.prompt;
-  if (!prompt) prompt = extractPrompt(payload);
+  if (pending && hasText(pending.prompt)) prompt = pending.prompt;
+  if (!hasText(prompt)) prompt = extractPrompt(payload);
 
   let report = extractReportFromPayload(payload, agent);
   let transcriptEntries = null;
 
-  const needsTranscript = !prompt || report === null;
+  const needsTranscript = !hasText(prompt) || !hasText(report);
   if (needsTranscript && transcriptPath) {
     transcriptEntries = await readTranscriptEntries(transcriptPath, cwd, home);
   }
 
-  if (!prompt && transcriptEntries) {
+  if (!hasText(prompt) && transcriptEntries) {
     prompt = latestUserPromptFromTranscript(transcriptEntries);
   }
-  if (report === null || report.length === 0) {
+  if (!hasText(report)) {
     if (!transcriptEntries && transcriptPath) {
       transcriptEntries = await readTranscriptEntries(
         transcriptPath,
@@ -339,6 +382,8 @@ async function readAllStdin() {
 export async function executeHook(agent, stage) {
   const home = getAgtiveHome();
   try {
+    await pruneStalePending(home);
+
     if (!AGENTS.has(agent) || !STAGES.has(stage)) {
       await logHookError(
         home,

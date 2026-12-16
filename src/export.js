@@ -1,8 +1,7 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getAgtiveHome } from './paths.js';
 import { formatDuration, listRuns } from './list.js';
-import { readReport } from './storage.js';
+import { readReport, writeFileAtomic } from './storage.js';
 
 export function defaultExportFilename(date = new Date()) {
   return `agtive-history-${date.toISOString().slice(0, 10)}.md`;
@@ -50,7 +49,7 @@ export async function buildMarkdownExport(
 
   for (const record of records) {
     const report =
-      record.reportFile !== undefined
+      typeof record.reportFile === 'string' && record.reportFile
         ? await readReport(record.reportFile, home)
         : null;
     const metadata = [
@@ -88,8 +87,7 @@ export async function buildMarkdownExport(
 
 export async function writeExportFile(outputPath, content) {
   const resolved = path.resolve(outputPath);
-  await fs.mkdir(path.dirname(resolved), { recursive: true });
-  await fs.writeFile(resolved, content, 'utf8');
+  await writeFileAtomic(resolved, content);
   return resolved;
 }
 

@@ -616,3 +616,96 @@ test('init migrates legacy root-level Codex events into hooks', async () => {
     await fs.rm(base, { recursive: true, force: true });
   }
 });
+
+test('init prints Claude and Gemini trust hints only for project configs', async () => {
+  const { base, project } = await setupProject();
+  const home = path.join(base, 'home');
+  await fs.mkdir(home, { recursive: true });
+  try {
+    const claudeInit = runCli(['init', '--agent', 'claude'], { cwd: project });
+    assert.equal(claudeInit.status, 0, claudeInit.stderr);
+    assert.match(claudeInit.stdout, /Claude Code hint:/);
+    assert.match(claudeInit.stdout, /workspace trust dialog/i);
+    assert.doesNotMatch(claudeInit.stdout, /Gemini CLI hint:/);
+
+    const geminiInit = runCli(['init', '--agent', 'gemini'], { cwd: project });
+    assert.equal(geminiInit.status, 0, geminiInit.stderr);
+    assert.match(geminiInit.stdout, /Gemini CLI hint:/);
+    assert.match(geminiInit.stdout, /folder trust prompt/i);
+    assert.match(geminiInit.stdout, /\/permissions/);
+    assert.doesNotMatch(geminiInit.stdout, /Claude Code hint:/);
+
+    const globalClaude = runCli(['init', '--agent', 'claude', '--global'], {
+      cwd: project,
+      env: { HOME: home },
+    });
+    assert.equal(globalClaude.status, 0, globalClaude.stderr);
+    assert.doesNotMatch(globalClaude.stdout, /Claude Code hint:/);
+
+    const globalGemini = runCli(['init', '--agent', 'gemini', '--global'], {
+      cwd: project,
+      env: { HOME: home },
+    });
+    assert.equal(globalGemini.status, 0, globalGemini.stderr);
+    assert.doesNotMatch(globalGemini.stdout, /Gemini CLI hint:/);
+
+    const codexInit = runCli(['init', '--agent', 'codex'], { cwd: project });
+    assert.equal(codexInit.status, 0, codexInit.stderr);
+    assert.match(codexInit.stdout, /Codex hint:/);
+    assert.match(codexInit.stdout, /\/hooks/);
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('init rejects malformed or non-object configs without overwriting them', async () => {
+  const { base, project } = await setupProject();
+  try {
+    const geminiPath = path.join(project, '.gemini', 'settings.json');
+    await fs.mkdir(path.dirname(geminiPath), { recursive: true });
+
+    await fs.writeFile(geminiPath, '{not valid json', 'utf8');
+    const invalidJson = runCli(['init', '--agent', 'gemini'], { cwd: project });
+    assert.equal(invalidJson.status, 1);
+    assert.match(invalidJson.stderr, /Invalid JSON/);
+    assert.equal(await fs.readFile(geminiPath, 'utf8'), '{not valid json');
+
+    await fs.writeFile(geminiPath, '[]\n', 'utf8');
+    const nonObject = runCli(['init', '--agent', 'gemini'], { cwd: project });
+    assert.equal(nonObject.status, 1);
+    assert.match(nonObject.stderr, /Expected a JSON object/);
+    assert.equal(await fs.readFile(geminiPath, 'utf8'), '[]\n');
+
+    await fs.writeFile(geminiPath, ' \n', 'utf8');
+    const emptyConfig = runCli(['init', '--agent', 'gemini'], {
+      cwd: project,
+    });
+    assert.equal(emptyConfig.status, 0, emptyConfig.stderr);
+    const geminiConfig = await readJson(geminiPath);
+    assert.equal(
+      geminiConfig.hooks.BeforeAgent[0].hooks[0].command,
+      expectedHookCommand('gemini', 'prompt'),
+    );
+
+    const claudePath = path.join(project, '.claude', 'settings.json');
+    await fs.mkdir(path.dirname(claudePath), { recursive: true });
+    const badHooksRaw = JSON.stringify({ hooks: [] }, null, 2);
+    await fs.writeFile(claudePath, badHooksRaw, 'utf8');
+    const badHooks = runCli(['init', '--agent', 'claude'], { cwd: project });
+    assert.equal(badHooks.status, 1);
+    assert.match(badHooks.stderr, /Expected "hooks" to be a JSON object/);
+    assert.equal(await fs.readFile(claudePath, 'utf8'), badHooksRaw);
+
+    const codexPath = path.join(project, '.codex', 'hooks.json');
+    await fs.mkdir(path.dirname(codexPath), { recursive: true });
+    await fs.writeFile(codexPath, '{}\n', 'utf8');
+    const removeEmpty = runCli(['init', '--agent', 'codex', '--remove'], {
+      cwd: project,
+    });
+    assert.equal(removeEmpty.status, 0, removeEmpty.stderr);
+    assert.match(removeEmpty.stdout, /Unchanged:/);
+    assert.equal(await fs.readFile(codexPath, 'utf8'), '{}\n');
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});

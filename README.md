@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./assets/cover.jpeg" alt="agtive — Automated Agent Activity Logger" width="100%" />
+</p> 
+
 # agtive
 
 A lightweight CLI wrapper and local task archive that records every prompt sent to a CLI agent alongside its full Markdown report. It uses only Node.js built-in modules and has no build step or external dependencies.
@@ -8,7 +12,13 @@ A lightweight CLI wrapper and local task archive that records every prompt sent 
 
 ## Installation
 
-From a checkout of this repository:
+Install from npm:
+
+```bash
+npm install -g agtive
+```
+
+To run from a checkout of this repository instead:
 
 ```bash
 npm link
@@ -38,7 +48,7 @@ Optional settings are loaded from `${AGTIVE_HOME || ~/.agtive}/config.json` and 
 
 | Option | Values | Default | Description |
 | --- | --- | --- | --- |
-| `defaultAgent` | `"codex" \| "claude" \| "gemini" \| "kilo" \| "copilot" \| null | `null` | Agent used by `agtive run` when `--agent` is omitted (after `AGTIVE_DEFAULT_AGENT`). |
+| `defaultAgent` | `"codex" \| "claude" \| "gemini" \| "kilo" \| "copilot" \| null` | `null` | Agent used by `agtive run` when `--agent` is omitted (after `AGTIVE_DEFAULT_AGENT`). |
 | `ignoreDirs` | `string[]` | `[]` | `agtive hook` silently skips archiving when `cwd` matches or sits inside a listed directory. |
 | `captureGit` | `boolean` | `true` | Attach git branch and dirty-file count to runs archived by `hook` and `run`. |
 | `defaultExportFormat` | `"md" \| "json"` | `"md"` | Format used by `agtive export` when `--format` is omitted. |
@@ -55,13 +65,13 @@ Example `config.json`:
 ```json
 {
   "defaultAgent": "claude",
-  "ignoreDirs": ["/tmp/scratch", "$HOME/node_modules"],
+  "ignoreDirs": ["/tmp/scratch", "~/node_modules"],
   "captureGit": true,
   "defaultExportFormat": "md"
 }
 ```
 
-`ignoreDirs` entries may be absolute or relative paths. Relative entries are resolved from the current working directory.
+`ignoreDirs` entries may be absolute paths, `~` paths (expanded to your home directory), or relative paths (resolved from the current working directory).
 
 ### Privacy
 
@@ -106,7 +116,7 @@ Supported agents and config files:
 | --- | --- | --- | --- |
 | Gemini CLI | `~/.gemini/settings.json` | `.gemini/settings.json` | `BeforeAgent` / `AfterAgent` |
 | Codex | `~/.codex/hooks.json` | `.codex/hooks.json` | `UserPromptSubmit` / `Stop` |
-| Claude | `~/.claude/settings.json` | `.claude/settings.json` | `UserPromptSubmit` / `Stop` |
+| Claude | `~/.claude/settings.json` | `.claude/settings.json` | `UserPromptSubmit` / `Stop` (also `Interrupt`) |
 | Kilo (opt-in) | `~/.config/kilo/plugin/agtive.js` | `.kilo/plugin/agtive.js` | `chat.message` / `session.idle` |
 | Copilot (opt-in) | `~/.copilot/settings.json` | `.github/copilot/settings.json` | `userPromptSubmitted` / `agentStop` |
 
@@ -163,6 +173,7 @@ echo "Explain src/cli.js" | agtive run --agent claude -
 
 - Arguments before `--` are for `agtive`; arguments after `--` (except the trailing prompt, when provided) are passed to the agent. The prompt is appended after those flags.
 - Use a trailing `-` to read the prompt from `stdin` (to EOF): `echo "prompt" | agtive run --agent claude -`. When no prompt argument is given and `stdin` is piped, the prompt is read from `stdin`; a `-` anywhere except the final position is treated as a literal agent flag.
+- If you pass agent flags after `--` and pipe the prompt, end the command with `-`: `echo "prompt" | agtive run --agent claude -- --model x -`. Without it, the last token after `--` is the prompt and `stdin` is not read.
 - If `--agent` is omitted, `AGTIVE_DEFAULT_AGENT` is used.
 - Output from the agent is streamed live to the terminal while being captured.
 - The report is saved with ANSI escape codes stripped.

@@ -10,7 +10,7 @@ import {
 import { writeFileAtomic } from './storage.js';
 
 const AGENT_ORDER = ['gemini', 'codex', 'claude'];
-const SUPPORTED_AGENTS = [...AGENT_ORDER, 'kilo'];
+const SUPPORTED_AGENTS = [...AGENT_ORDER, 'kilo', 'copilot'];
 const AGTIVE_SCRIPT_PATH = fileURLToPath(
   new URL('../bin/agtive.js', import.meta.url),
 );
@@ -60,6 +60,7 @@ const AGENT_DEFS = {
     registrations: [
       makeRegistration('claude', 'UserPromptSubmit', 'prompt'),
       makeRegistration('claude', 'Stop', 'response'),
+      makeRegistration('claude', 'Interrupt', 'response'),
     ],
   },
 };
@@ -80,6 +81,29 @@ function isAgtiveHookFor(command, agent, stage) {
   if (!isAgtiveHookCommand(command)) return false;
   const pattern = new RegExp(`\\bhook\\s+${agent}\\s+${stage}(?:\\s|$)`);
   return pattern.test(command);
+}
+
+function hookCommandOf(item) {
+  if (!isPlainObject(item)) return null;
+  if (typeof item.command === 'string') return item.command;
+  if (Array.isArray(item.hooks)) {
+    for (const hook of item.hooks) {
+      if (isPlainObject(hook) && typeof hook.command === 'string') {
+        return hook.command;
+      }
+    }
+  }
+  return null;
+}
+
+function findAgtiveHookEntry(list, agent, stage) {
+  for (const item of list) {
+    const command = hookCommandOf(item);
+    if (command && isAgtiveHookFor(command, agent, stage)) {
+      return { item, command };
+    }
+  }
+  return null;
 }
 
 function valueContainsCommand(value, command, agent, stage) {
@@ -116,7 +140,7 @@ export function resolveInitAgents({ agent = null, all = false } = {}) {
   if (all || agent === 'all' || !agent) return [...AGENT_ORDER];
   if (!SUPPORTED_AGENTS.includes(agent)) {
     throw new Error(
-      `Unsupported agent "${agent}". Expected gemini, codex, claude, kilo, or all.`,
+      `Unsupported agent "${agent}". Expected gemini, codex, claude, kilo, copilot, or all.`,
     );
   }
   return [agent];
@@ -222,7 +246,23 @@ function addRegistrations(config, def) {
       container[event] = list;
     }
 
-    if (valueContainsCommand(list, command, agent, stage)) continue;
+    const existing = findAgtiveHookEntry(list, agent, stage);
+    if (existing) {
+      if (existing.command === command) continue;
+      // Replace a legacy bare `agtive hook <agent> <stage>` command with the
+      // current absolute-path command in place, without adding a duplicate.
+      if (typeof existing.item.command === 'string') {
+        existing.item.command = command;
+      } else if (Array.isArray(existing.item.hooks)) {
+        const hook = existing.item.hooks.find(
+          (h) =>
+            isPlainObject(h) && isAgtiveHookFor(h.command, agent, stage),
+        );
+        if (hook) hook.command = command;
+      }
+      changed = true;
+      continue;
+    }
 
     list.push({
       hooks: [
@@ -416,6 +456,104 @@ async function initKiloPlugin({
   };
 }
 
+const COPILOT_EVENT_STAGES = [
+  ['userPromptSubmitted', 'prompt'],
+  ['agentStop', 'response'],
+];
+
+async function initCopilot({
+  global = false,
+  remove = false,
+  cwd = process.cwd(),
+  home = os.homedir(),
+  env = process.env,
+} = {}) {
+  const root = global ? home : cwd;
+  const directory = global ? '.copilot' : path.join('.github', 'copilot');
+  const filePath = path.join(root, directory, 'settings.json');
+
+  if (remove) {
+    let exists = true;
+    try {
+      await fs.access(filePath);
+    } catch (error) {
+      if (error && error.code === 'ENOENT') {
+        return {
+          agent: 'copilot',
+          filePath,
+          changed: false,
+          missing: true,
+        };
+      }
+      throw error;
+    }
+    const config = await readJsonConfig(filePath);
+    let changed = false;
+    if (isPlainObject(config.hooks)) {
+      for (const key of Object.keys(config.hooks)) {
+        if (!Array.isArray(config.hooks[key])) continue;
+        const { kept, removed } = filterAgtiveHooks(config.hooks[key]);
+        if (!removed) continue;
+        changed = true;
+        if (kept.length > 0) {
+          config.hooks[key] = kept;
+        } else {
+          delete config.hooks[key];
+        }
+      }
+      if (isPlainObject(config.hooks) && Object.keys(config.hooks).length === 0) {
+        delete config.hooks;
+      }
+    }
+    if (changed) await writeJsonConfig(filePath, config);
+    return {
+      agent: 'copilot',
+      filePath,
+      changed,
+      missing: false,
+    };
+  }
+
+  const config = await readJsonConfig(filePath);
+  validateHooksShape(config, filePath);
+
+  const hooks = isPlainObject(config.hooks) ? config.hooks : {};
+  config.hooks = hooks;
+  if (typeof config.version !== 'number' || config.version !== 1) {
+    config.version = 1;
+  }
+
+  let changed = false;
+  for (const [event, stage] of COPILOT_EVENT_STAGES) {
+    let list = hooks[event];
+    if (list === undefined) {
+      list = [];
+      hooks[event] = list;
+    } else if (!Array.isArray(list)) {
+      list = [list];
+      hooks[event] = list;
+    }
+    const command = buildHookCommand('copilot', stage);
+    if (
+      list.some(
+        (entry) => isPlainObject(entry) && entry.command === command,
+      )
+    ) {
+      continue;
+    }
+    list.push({ type: 'command', command });
+    changed = true;
+  }
+
+  if (changed) await writeJsonConfig(filePath, config);
+  return {
+    agent: 'copilot',
+    filePath,
+    changed,
+    missing: false,
+  };
+}
+
 export async function initConfigs({
   agent = null,
   all = false,
@@ -432,6 +570,13 @@ export async function initConfigs({
     if (name === 'kilo') {
       results.push(
         await initKiloPlugin({ global, remove, cwd, home, env }),
+      );
+      continue;
+    }
+
+    if (name === 'copilot') {
+      results.push(
+        await initCopilot({ global, remove, cwd, home, env }),
       );
       continue;
     }

@@ -453,6 +453,7 @@ test('init writes Codex events under hooks and preserves existing entries', asyn
 
     const initResult = runCli(['init', '--agent', 'codex'], { cwd: project });
     assert.equal(initResult.status, 0, initResult.stderr);
+    assert.match(initResult.stdout, /Updated/);
 
     const config = await readJson(codexPath);
     assert.equal(config.description, 'legacy codex config');
@@ -468,7 +469,7 @@ test('init writes Codex events under hooks and preserves existing entries', asyn
     );
     assert.equal(
       config.hooks.Stop[0].hooks[0].command,
-      'agtive hook codex response',
+      expectedHookCommand('codex', 'response'),
     );
     assert.equal(
       config.hooks.PreToolUse[0].hooks[0].command,
@@ -477,9 +478,14 @@ test('init writes Codex events under hooks and preserves existing entries', asyn
 
     const repeat = runCli(['init', '--agent', 'codex'], { cwd: project });
     assert.equal(repeat.status, 0, repeat.stderr);
+    assert.match(repeat.stdout, /Unchanged:/);
     const repeated = await readJson(codexPath);
     assert.equal(repeated.hooks.UserPromptSubmit.length, 2);
     assert.equal(repeated.hooks.Stop.length, 1);
+    assert.equal(
+      repeated.hooks.Stop[0].hooks[0].command,
+      expectedHookCommand('codex', 'response'),
+    );
 
     const removeResult = runCli(['init', '--remove', '--agent', 'codex'], {
       cwd: project,
@@ -558,6 +564,7 @@ test('init migrates legacy root-level Codex events into hooks', async () => {
 
     const initResult = runCli(['init', '--agent', 'codex'], { cwd: project });
     assert.equal(initResult.status, 0, initResult.stderr);
+    assert.match(initResult.stdout, /Updated/);
 
     const config = await readJson(codexPath);
     assert.equal(config.description, 'previous build config');
@@ -570,7 +577,7 @@ test('init migrates legacy root-level Codex events into hooks', async () => {
     );
     assert.equal(
       config.hooks.UserPromptSubmit[1].hooks[0].command,
-      'agtive hook codex prompt',
+      expectedHookCommand('codex', 'prompt'),
     );
     assert.equal(config.hooks.Stop.length, 2);
     assert.equal(
@@ -579,7 +586,7 @@ test('init migrates legacy root-level Codex events into hooks', async () => {
     );
     assert.equal(
       config.hooks.Stop[1].hooks[0].command,
-      'agtive hook codex response',
+      expectedHookCommand('codex', 'response'),
     );
     assert.equal(
       config.hooks.PreToolUse[0].hooks[0].command,
@@ -588,9 +595,18 @@ test('init migrates legacy root-level Codex events into hooks', async () => {
 
     const repeat = runCli(['init', '--agent', 'codex'], { cwd: project });
     assert.equal(repeat.status, 0, repeat.stderr);
+    assert.match(repeat.stdout, /Unchanged:/);
     const repeated = await readJson(codexPath);
     assert.equal(repeated.hooks.UserPromptSubmit.length, 2);
     assert.equal(repeated.hooks.Stop.length, 2);
+    assert.equal(
+      repeated.hooks.UserPromptSubmit[1].hooks[0].command,
+      expectedHookCommand('codex', 'prompt'),
+    );
+    assert.equal(
+      repeated.hooks.Stop[1].hooks[0].command,
+      expectedHookCommand('codex', 'response'),
+    );
 
     const removeResult = runCli(['init', '--remove', '--agent', 'codex'], {
       cwd: project,
@@ -840,6 +856,99 @@ test('init rejects malformed or non-object configs without overwriting them', as
     assert.equal(removeEmpty.status, 0, removeEmpty.stderr);
     assert.match(removeEmpty.stdout, /Unchanged:/);
     assert.equal(await fs.readFile(codexPath, 'utf8'), '{}\n');
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('init upgrades legacy bare agtive hook commands in place for claude, codex, and gemini', async () => {
+  const { base, project } = await setupProject();
+  try {
+    const legacy = (agent, stage) => `agtive hook ${agent} ${stage}`;
+    const writeLegacy = async (agent) => {
+      const defs = {
+        gemini: {
+          path: path.join(project, '.gemini', 'settings.json'),
+          hooks: {
+            BeforeAgent: [
+              { hooks: [{ type: 'command', command: legacy('gemini', 'prompt') }] },
+            ],
+            AfterAgent: [
+              { hooks: [{ type: 'command', command: legacy('gemini', 'response') }] },
+            ],
+          },
+        },
+        codex: {
+          path: path.join(project, '.codex', 'hooks.json'),
+          hooks: {
+            UserPromptSubmit: [
+              { hooks: [{ type: 'command', command: legacy('codex', 'prompt') }] },
+            ],
+            Stop: [
+              { hooks: [{ type: 'command', command: legacy('codex', 'response') }] },
+            ],
+          },
+        },
+        claude: {
+          path: path.join(project, '.claude', 'settings.json'),
+          hooks: {
+            UserPromptSubmit: [
+              { hooks: [{ type: 'command', command: legacy('claude', 'prompt') }] },
+            ],
+            Stop: [
+              { hooks: [{ type: 'command', command: legacy('claude', 'response') }] },
+            ],
+          },
+        },
+      };
+      const def = defs[agent];
+      await fs.mkdir(path.dirname(def.path), { recursive: true });
+      await fs.writeFile(def.path, JSON.stringify(def.hooks, null, 2), 'utf8');
+      return def.path;
+    };
+
+    for (const agent of ['claude', 'codex', 'gemini']) {
+      const filePath = await writeLegacy(agent);
+      const result = runCli(['init', '--agent', agent], { cwd: project });
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Updated/);
+
+      const config = JSON.parse(await fs.readFile(filePath, 'utf8'));
+      const commands = [];
+      for (const key of Object.keys(config.hooks)) {
+        for (const item of config.hooks[key]) {
+          if (!item || !Array.isArray(item.hooks)) continue;
+          for (const h of item.hooks) {
+            if (h && typeof h.command === 'string') commands.push(h.command);
+          }
+        }
+      }
+      // Each agent has prompt + response hook(s); claude also gets Interrupt,
+      // which reuses the response command, so claude yields 3 command entries.
+      const expectedCommandsCount = agent === 'claude' ? 3 : 2;
+      assert.equal(commands.length, expectedCommandsCount);
+      assert.ok(
+        commands.every((c) => c.includes(BIN) && c.includes(process.execPath)),
+      );
+      assert.ok(
+        !commands.some(
+          (c) =>
+            /\bagtive(?:\.js)?\b["']?\s+hook\s/.test(c) && !c.includes(BIN),
+        ),
+      );
+
+      const repeat = runCli(['init', '--agent', agent], { cwd: project });
+      assert.equal(repeat.status, 0, repeat.stderr);
+      assert.match(repeat.stdout, /Unchanged:/);
+      const after = JSON.parse(await fs.readFile(filePath, 'utf8'));
+      // Each agent has prompt + response hook(s); claude also gets Interrupt.
+      const expectedHookCount = agent === 'claude' ? 3 : 2;
+      let hookCount = 0;
+      for (const key of Object.keys(after.hooks)) {
+        hookCount += after.hooks[key].length;
+      }
+      assert.equal(hookCount, expectedHookCount);
+    }
   } finally {
     await fs.rm(base, { recursive: true, force: true });
   }

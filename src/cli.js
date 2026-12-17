@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 import { exportRuns } from './export.js';
 import { executeHook } from './hook.js';
 import { initConfigs } from './init.js';
@@ -11,17 +12,25 @@ import {
   loadRunReport,
   resolveRun,
 } from './show.js';
+import { copyToClipboard } from './clipboard.js';
+import {
+  getConfigPath,
+  loadConfig,
+  saveConfig,
+} from './config.js';
 
-const HELP_TEXT = `agtive 0.1.0 - record CLI agent prompts and reports locally
+const HELP_TEXT = `agtive 0.2.0 - record CLI agent prompts and reports locally
 
 Usage:
   agtive run --agent <cmd> [-- <agent-flags...>] "<prompt>"
   agtive run --agent <cmd> [-- <agent-flags...>] < prompt.txt
+  agtive run --agent <cmd> -                              # read prompt from stdin (waits for EOF)
   agtive list [query] [--limit <n>] [--here] [--agent <name>] [--deep]
-  agtive show [<id-or-prefix>] [--latest] [--prompt-only] [--report-only]
+  agtive show [<id-or-prefix>] [--latest] [--prompt-only] [--report-only] [--copy]
   agtive export [query] [--output <path> | -o <path>] [--stdout] [--limit <n>]
-                [--here] [--agent <name>] [--deep] [--newest-first]
+                [--here] [--agent <name>] [--deep] [--newest-first] [--format <md|json>] [--copy]
   agtive init [--agent <gemini|codex|claude|kilo|all>] [--all] [--global] [--remove]
+  agtive config [--init]
   agtive help | --help | -h
 
 Commands:
@@ -29,9 +38,10 @@ Commands:
           with its ANSI-stripped Markdown report.
   list    List archived runs newest-first, with optional filtering.
   show    Show one archived run (metadata, prompt, and full report).
-  export  Export matching archived runs into a single Markdown file.
+  export  Export matching archived runs into a single Markdown or JSON file.
   init    Install agtive background hooks into Gemini, Codex, and/or Claude
           config files, or install the opt-in Kilo plugin.
+  config  Show the resolved effective user configuration, or write defaults.
   help    Show this help text.
 
 Quick start:
@@ -46,7 +56,8 @@ Quick start:
 Options:
   run:
     --agent <cmd>     Agent binary/command to execute (fallback:
-                     AGTIVE_DEFAULT_AGENT).
+                     AGTIVE_DEFAULT_AGENT, then config.defaultAgent).
+    -                 Read the prompt from stdin (waits for EOF).
   list:
     --limit <n>       Maximum number of runs to display (default: 15).
     --here            Only show runs from the current working directory.
@@ -56,23 +67,29 @@ Options:
     --latest          Show the most recent run (default when no ID is given).
     --prompt-only     Print only the raw prompt text.
     --report-only     Print only the raw Markdown report text.
+    --copy            Copy the displayed output to the platform clipboard.
   export:
-    -o, --output <path>  Write the Markdown export to this path.
-    --stdout             Print the Markdown export to stdout instead of a file.
+    -o, --output <path>  Write the export to this path.
+    --stdout             Print the export to stdout instead of a file.
     --limit <n>          Maximum number of runs to export (default: all).
     --here               Only export runs from the current working directory.
     --agent <name>       Only export runs for this exact agent name.
     --deep               Also search inside saved report files for the query.
     --newest-first       Order entries newest-first (default: oldest-first).
+    --format <md|json>   Export format (default: config.defaultExportFormat, "md").
+    --copy               Copy the export to the platform clipboard.
   init:
-    --agent <name>    Configure one agent: gemini, codex, claude, kilo, or all.
+    --agent <name>    Configure one agent: gemini, codex, claude, kilo, copilot, or all.
                       Without --agent, init configures all supported agents by
-                      default (gemini, codex, and claude). Kilo is opt-in via
-                      --agent kilo.
+                      default (gemini, codex, and claude). Kilo and Copilot are
+                      opt-in via --agent kilo and --agent copilot.
     --all             Configure gemini, codex, and claude (same as the default).
     --global          Update user-global configs instead of project-local ones.
     --remove          Remove only agtive hook entries from the selected configs.
                       Without --agent, --remove cleans up gemini, codex, and claude.
+  config:
+    --init            Create the default user config file if it is missing.
+                      Reports unchanged when it already exists.
 
 Agent hooks:
   Codex project hooks require trusting the project and running /hooks inside
@@ -86,6 +103,13 @@ Environment:
   AGTIVE_HOME             Archive directory (default: ~/.agtive)
   AGTIVE_DEFAULT_AGENT    Default agent command when --agent is omitted
 
+Configuration (~/\${AGTIVE_HOME || '.agtive'}/config.json):
+  defaultAgent      "codex" | "claude" | "gemini" | "kilo" | "copilot" | null
+                    Default agent for agtive run when --agent is omitted (null).
+  ignoreDirs        string[] Directories whose runs are skipped by agtive hook ([]).
+  captureGit        boolean Attach git branch/dirty files to archived runs (true).
+  defaultExportFormat "md" | "json" Default format for agtive export ("md").
+
 Examples:
   agtive run --agent claude "Summarize this repository"
   agtive run --agent codex -- --model gpt-5 "Fix the failing test"
@@ -96,10 +120,14 @@ Examples:
   agtive list "failing test" --deep --limit 5
   agtive show --latest
   agtive show 2026-12-16T12-30-00Z_a1b2c3 --prompt-only
+  agtive show --latest --copy
   agtive export
   agtive export --stdout
   agtive export "failing test" --deep --output report.md
-  agtive export --here --newest-first --limit 5
+  agtive export --format json --output history.json
+  agtive export --here --newest-first --limit 5 --copy
+  agtive config
+  agtive config --init
   agtive init
   agtive init --global --agent all
   agtive init --agent kilo
@@ -111,11 +139,25 @@ class CliError extends Error {}
 function parseRunArgs(argv) {
   let agent = null;
   let afterDoubleDash = false;
+  let stdinFromDash = false;
   const positional = [];
   const rest = [];
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
+
+    // `-` only means "read the prompt from stdin" when it is the final
+    // token. Any other `-` is a literal agent flag (e.g. `--input -`).
+    if (arg === '-') {
+      if (index === argv.length - 1) {
+        stdinFromDash = true;
+      } else if (afterDoubleDash) {
+        rest.push(arg);
+      } else {
+        positional.push(arg);
+      }
+      continue;
+    }
 
     if (afterDoubleDash) {
       rest.push(arg);
@@ -161,7 +203,7 @@ function parseRunArgs(argv) {
     positional.push(arg);
   }
 
-  return { agent, positional, rest };
+  return { agent, positional, rest, stdinFromDash };
 }
 
 async function readStdinText() {
@@ -172,45 +214,6 @@ async function readStdinText() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function readStdinWithGrace(graceMs) {
-  return new Promise((resolve) => {
-    const chunks = [];
-    let started = false;
-    let settled = false;
-    let timer;
-
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      process.stdin.off('data', onData);
-      process.stdin.off('end', onEnd);
-      process.stdin.off('error', onEnd);
-      if (started) {
-        process.stdin.pause();
-      } else {
-        process.stdin.destroy();
-      }
-      resolve(Buffer.concat(chunks).toString('utf8'));
-    };
-
-    const onData = (chunk) => {
-      started = true;
-      chunks.push(Buffer.from(chunk));
-    };
-
-    const onEnd = () => finish();
-
-    timer = setTimeout(() => {
-      if (!started) finish();
-    }, graceMs);
-
-    process.stdin.on('data', onData);
-    process.stdin.on('end', onEnd);
-    process.stdin.on('error', onEnd);
-  });
-}
-
 async function runCommand(argv) {
   const parsed = parseRunArgs(argv);
   if (parsed.help) {
@@ -218,7 +221,11 @@ async function runCommand(argv) {
     return 0;
   }
 
-  const agent = parsed.agent ?? process.env.AGTIVE_DEFAULT_AGENT;
+  const config = await loadConfig();
+  const agent =
+    parsed.agent ??
+    process.env.AGTIVE_DEFAULT_AGENT ??
+    config.defaultAgent;
   if (!agent || !agent.trim()) {
     throw new CliError(
       'No agent specified. Use --agent <cmd> or set AGTIVE_DEFAULT_AGENT.',
@@ -227,36 +234,34 @@ async function runCommand(argv) {
 
   let prompt;
   let args;
+  const stdinIsTTY = process.stdin.isTTY === true;
 
   if (parsed.positional.length > 0) {
+    // Explicit positional prompt: never read stdin.
     prompt = parsed.positional.join(' ');
     args = parsed.rest;
+  } else if (parsed.stdinFromDash) {
+    // Trailing `-`: read the prompt from stdin to EOF.
+    prompt = (await readStdinText()).trim();
+    args = parsed.rest;
+  } else if (parsed.rest.length > 0) {
+    // Tokens after `--`: the last token is the prompt, the rest are agent
+    // flags. Do not read stdin; never strip a `-` flag that is not final.
+    prompt = parsed.rest[parsed.rest.length - 1];
+    args = parsed.rest.slice(0, -1);
+  } else if (!stdinIsTTY) {
+    // No tokens at all and stdin is piped: read stdin to EOF.
+    prompt = (await readStdinText()).trim();
+    args = [];
   } else {
-    let stdinPrompt = '';
-    if (!process.stdin.isTTY) {
-      const stdinText =
-        parsed.rest.length > 0
-          ? await readStdinWithGrace(100)
-          : await readStdinText();
-      stdinPrompt = stdinText.trim();
-    }
-
-    if (stdinPrompt) {
-      prompt = stdinPrompt;
-      args = parsed.rest;
-    } else if (parsed.rest.length > 0) {
-      prompt = parsed.rest[parsed.rest.length - 1];
-      args = parsed.rest.slice(0, -1);
-    } else {
-      throw new CliError(
-        'No prompt provided. Pass a prompt argument or pipe text via stdin.',
-      );
-    }
+    throw new CliError(
+      'No prompt provided. Pass a prompt argument, use "-" to read from stdin, or pipe text via stdin.',
+    );
   }
 
   if (typeof prompt !== 'string' || !prompt.trim()) {
     throw new CliError(
-      'No prompt provided. Pass a prompt argument or pipe text via stdin.',
+      'No prompt provided. Pass a prompt argument, use "-" to read from stdin, or pipe text via stdin.',
     );
   }
 
@@ -359,6 +364,8 @@ function parseExportArgs(argv) {
   let agent = null;
   let deep = false;
   let newestFirst = false;
+  let format = null;
+  let copy = false;
   let afterDoubleDash = false;
   const queryParts = [];
 
@@ -386,6 +393,24 @@ function parseExportArgs(argv) {
 
     if (arg === '--newest-first') {
       newestFirst = true;
+      continue;
+    }
+
+    if (arg === '--format' || arg.startsWith('--format=')) {
+      const value =
+        arg === '--format' ? argv[++index] : arg.slice('--format='.length);
+      if (value === undefined || !value || value.startsWith('-')) {
+        throw new CliError('Missing value for --format');
+      }
+      if (!['md', 'json'].includes(value)) {
+        throw new CliError('Invalid value for --format; expected md or json.');
+      }
+      format = value;
+      continue;
+    }
+
+    if (arg === '--copy') {
+      copy = true;
       continue;
     }
 
@@ -454,6 +479,8 @@ function parseExportArgs(argv) {
     agent,
     deep,
     newestFirst,
+    format,
+    copy,
     query: queryParts.join(' '),
   };
 }
@@ -469,6 +496,9 @@ async function exportCommand(argv) {
     throw new CliError('Cannot combine --stdout with --output.');
   }
 
+  const config = await loadConfig();
+  const format = options.format ?? config.defaultExportFormat;
+
   const result = await exportRuns({
     query: options.query,
     output: options.output,
@@ -478,9 +508,13 @@ async function exportCommand(argv) {
     agent: options.agent,
     deep: options.deep,
     newestFirst: options.newestFirst,
+    format,
   });
 
-  if (options.stdout) {
+  if (options.stdout || options.copy) {
+    if (options.copy) {
+      await copyToClipboard(result.markdown);
+    }
     process.stdout.write(result.markdown);
     return 0;
   }
@@ -525,9 +559,13 @@ function parseInitArgs(argv) {
       if (value === undefined || !value || value.startsWith('-')) {
         throw new CliError('Missing value for --agent');
       }
-      if (!['gemini', 'codex', 'claude', 'kilo', 'all'].includes(value)) {
+      if (
+        !['gemini', 'codex', 'claude', 'kilo', 'copilot', 'all'].includes(
+          value,
+        )
+      ) {
         throw new CliError(
-          'Invalid value for --agent; expected gemini, codex, claude, kilo, or all.',
+          'Invalid value for --agent; expected gemini, codex, claude, kilo, copilot, or all.',
         );
       }
       agent = value;
@@ -610,13 +648,59 @@ async function initCommand(argv) {
   return 0;
 }
 
+async function configCommand(argv) {
+  let init = false;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+
+    if (arg === '--help' || arg === '-h') {
+      process.stdout.write(HELP_TEXT);
+      return 0;
+    }
+
+    if (arg === '--init') {
+      init = true;
+      continue;
+    }
+
+    throw new CliError(`Unknown option for config: ${arg}`);
+  }
+
+  const config = await loadConfig();
+  const filePath = getConfigPath();
+
+  if (init) {
+    let exists = false;
+    try {
+      await fs.access(filePath);
+      exists = true;
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+
+    if (exists) {
+      process.stdout.write(`Unchanged: ${filePath}\n`);
+      return 0;
+    }
+
+    await saveConfig(config);
+    process.stdout.write(`Created: ${filePath}\n`);
+    return 0;
+  }
+
+  process.stdout.write(`${JSON.stringify(config, null, 2)}\n`);
+  return 0;
+}
+
 async function hookCommand(argv) {
   try {
-    await executeHook(argv[0], argv[1]);
+    const handled = await executeHook(argv[0], argv[1]);
+    if (!handled) {
+      process.stdout.write('{}\n');
+    }
   } catch {
     return 0;
-  } finally {
-    process.stdout.write('{}\n');
   }
   return 0;
 }
@@ -626,6 +710,7 @@ function parseShowArgs(argv) {
   let latest = false;
   let promptOnly = false;
   let reportOnly = false;
+  let copy = false;
   let afterDoubleDash = false;
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -663,6 +748,11 @@ function parseShowArgs(argv) {
       continue;
     }
 
+    if (arg === '--copy') {
+      copy = true;
+      continue;
+    }
+
     if (arg.startsWith('-') && arg !== '-') {
       throw new CliError(`Unknown option for show: ${arg}`);
     }
@@ -673,7 +763,7 @@ function parseShowArgs(argv) {
     id = arg;
   }
 
-  return { id, latest, promptOnly, reportOnly };
+  return { id, latest, promptOnly, reportOnly, copy };
 }
 
 function writeText(text) {
@@ -710,7 +800,11 @@ async function showCommand(argv) {
   }
 
   if (options.promptOnly) {
-    writeText(String(record.prompt ?? ''));
+    const text = String(record.prompt ?? '');
+    if (options.copy) {
+      await copyToClipboard(text);
+    }
+    writeText(text);
     return 0;
   }
 
@@ -720,11 +814,18 @@ async function showCommand(argv) {
     if (report === null) {
       throw new CliError(`Report not found: ${record.reportFile}`);
     }
+    if (options.copy) {
+      await copyToClipboard(report);
+    }
     writeText(report);
     return 0;
   }
 
-  process.stdout.write(formatRunShow(record, report));
+  const output = formatRunShow(record, report);
+  if (options.copy) {
+    await copyToClipboard(output);
+  }
+  process.stdout.write(output);
   return 0;
 }
 
@@ -760,6 +861,10 @@ export async function main(argv) {
 
     if (command === 'init') {
       return await initCommand(rest);
+    }
+
+    if (command === 'config') {
+      return await configCommand(rest);
     }
 
     if (command === 'hook') {

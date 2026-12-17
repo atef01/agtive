@@ -15,16 +15,16 @@ export function createRunId(date = new Date()) {
 }
 
 export async function ensureStore(home = getAgtiveHome()) {
-  await fs.mkdir(getReportsDir(home), { recursive: true });
+  await fs.mkdir(getReportsDir(home), { recursive: true, mode: 0o700 });
 }
 
 export async function writeFileAtomic(filePath, content) {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
+  await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tempPath = `${filePath}.${process.pid}.${crypto
     .randomBytes(6)
     .toString('hex')}.tmp`;
   try {
-    await fs.writeFile(tempPath, content, 'utf8');
+    await fs.writeFile(tempPath, content, { encoding: 'utf8', mode: 0o600 });
     await fs.rename(tempPath, filePath);
   } catch (error) {
     await fs.rm(tempPath, { force: true }).catch(() => {});
@@ -40,7 +40,7 @@ export async function writeReport(reportFile, content, home = getAgtiveHome()) {
 }
 
 export async function appendRecord(record, home = getAgtiveHome()) {
-  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(home, { recursive: true, mode: 0o700 });
   const indexPath = getIndexPath(home);
   const serialized = JSON.stringify(record);
   if (typeof serialized !== 'string') {
@@ -71,6 +71,7 @@ export async function appendRecord(record, home = getAgtiveHome()) {
   } finally {
     await handle.close();
   }
+  await fs.chmod(indexPath, 0o600).catch(() => {});
 }
 
 export async function readIndex(home = getAgtiveHome()) {
@@ -110,3 +111,21 @@ export async function readReport(reportFile, home = getAgtiveHome()) {
     throw error;
   }
 }
+
+const HOOK_ERRORS_MAX_BYTES = 2 * 1024 * 1024;
+const HOOK_ERRORS_KEEP_BYTES = 1024 * 1024;
+
+export async function capHookErrorsLog(home = getAgtiveHome()) {
+  const logPath = path.join(home, 'hook-errors.log');
+  let stats;
+  try {
+    stats = await fs.stat(logPath);
+  } catch (error) {
+    if (error && error.code === 'ENOENT') return;
+    throw error;
+  }
+  if (stats.size <= HOOK_ERRORS_MAX_BYTES) return;
+  const raw = await fs.readFile(logPath, 'utf8');
+  await writeFileAtomic(logPath, raw.slice(-HOOK_ERRORS_KEEP_BYTES));
+}
+

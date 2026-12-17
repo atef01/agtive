@@ -3,15 +3,17 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { getAgtiveHome } from './paths.js';
 import { stripAnsi } from './ansi.js';
-import { getGitBranch } from './git.js';
+import { getGitContext } from './git.js';
 import {
   appendRecord,
+  capHookErrorsLog,
   createRunId,
   writeFileAtomic,
   writeReport,
 } from './storage.js';
+import { loadConfig, isIgnoredDirectory } from './config.js';
 
-const AGENTS = new Set(['gemini', 'codex', 'claude', 'kilo']);
+const AGENTS = new Set(['gemini', 'codex', 'claude', 'kilo', 'copilot']);
 const STAGES = new Set(['prompt', 'response']);
 const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
@@ -235,16 +237,23 @@ async function pruneStalePending(home, now = Date.now()) {
 
 export async function logHookError(home, message) {
   try {
-    await fs.mkdir(home, { recursive: true });
+    await fs.mkdir(home, { recursive: true, mode: 0o700 });
+    await capHookErrorsLog(home);
     const line = `${new Date().toISOString()} ${message}\n`;
-    await fs.appendFile(path.join(home, 'hook-errors.log'), line, 'utf8');
+    await fs.appendFile(
+      path.join(home, 'hook-errors.log'),
+      line,
+      { encoding: 'utf8', mode: 0o600 },
+    );
   } catch {
     return;
   }
 }
 
 async function handlePrompt(agent, payload, { home }) {
+  const config = await loadConfig(home);
   const cwd = nonEmptyString(payload.cwd) ? payload.cwd : process.cwd();
+  if (isIgnoredDirectory(cwd, config.ignoreDirs)) return;
   const sessionId = resolveSessionId(payload, agent, cwd);
   const prompt = extractPrompt(payload);
   const pendingPath = pendingPathFor(home, agent, sessionId);
@@ -300,11 +309,17 @@ async function handleResponse(agent, payload, { home }) {
     (pending && nonEmptyString(pending.cwd) && pending.cwd) ||
     payloadCwd ||
     process.cwd();
-  const transcriptPath = nonEmptyString(payload.transcript_path)
-    ? payload.transcript_path
-    : pending && nonEmptyString(pending.transcript_path)
-      ? pending.transcript_path
-      : null;
+  const config = await loadConfig(home);
+  if (isIgnoredDirectory(cwd, config.ignoreDirs)) return;
+  const transcriptPath =
+    nonEmptyString(payload.transcript_path) ||
+    nonEmptyString(payload.transcriptPath)
+      ? payload.transcript_path ?? payload.transcriptPath
+      : pending &&
+        (nonEmptyString(pending.transcript_path) ||
+          nonEmptyString(pending.transcriptPath))
+        ? pending.transcript_path ?? pending.transcriptPath
+        : null;
 
   let prompt = '';
   if (pending && hasText(pending.prompt)) prompt = pending.prompt;
@@ -354,13 +369,16 @@ async function handleResponse(agent, payload, { home }) {
       ? Math.max(0, Math.round(Date.now() - pending.startedAt))
       : 0;
 
+  const git = config.captureGit ? getGitContext(cwd) : undefined;
+
   const record = {
     id,
     timestamp,
     agent,
     args: [],
     cwd,
-    gitBranch: getGitBranch(cwd),
+    gitBranch: git ? git.branch : null,
+    ...(git ? { git } : {}),
     exitCode: 0,
     durationMs,
     prompt,
@@ -381,6 +399,13 @@ async function readAllStdin() {
 
 export async function executeHook(agent, stage) {
   const home = getAgtiveHome();
+  // Prevent double capture when `agtive run` spawns an agent that itself
+  // fires agtive hooks: the child process runs with AGTIVE_RUN set, so its
+  // hook invocations are no-ops.
+  if (process.env.AGTIVE_RUN) {
+    process.stdout.write('{}\n');
+    return true;
+  }
   try {
     await pruneStalePending(home);
 

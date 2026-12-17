@@ -1,6 +1,6 @@
 {
   "name": "agtive",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Lightweight CLI wrapper that archives every agent prompt and its Markdown report.",
   "type": "module",
   "bin": {
@@ -8,6 +8,9 @@
   },
   "scripts": {
     "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "files": [
     "bin",

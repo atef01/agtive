@@ -522,3 +522,101 @@ test('hook falls back to transcript when direct report fields are empty', async 
     await fs.rm(base, { recursive: true, force: true });
   }
 });
+
+test('hook tolerates a Claude Interrupt payload without last_assistant_message', async () => {
+  const { base, home, work } = await setup();
+  try {
+    const transcriptPath = path.join(base, 'interrupt-transcript.jsonl');
+    await fs.writeFile(
+      transcriptPath,
+      [
+        JSON.stringify({
+          type: 'user',
+          message: { role: 'user', content: 'interrupted prompt' },
+        }),
+        JSON.stringify({
+          type: 'assistant',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Interrupted report' }],
+          },
+        }),
+      ].join('\n'),
+      'utf8',
+    );
+
+    const prompt = runHook(
+      'claude',
+      'prompt',
+      {
+        session_id: 'interrupt-sess-1',
+        cwd: work,
+        hook_event_name: 'UserPromptSubmit',
+        prompt: 'interrupted prompt',
+      },
+      { cwd: work, home },
+    );
+    assert.equal(prompt.status, 0);
+    assert.equal(prompt.stdout, '{}\n');
+
+    const pendingPath = path.join(
+      home,
+      'pending',
+      'claude_interrupt-sess-1.json',
+    );
+    await fs.access(pendingPath);
+
+    // Claude Code Interrupt event: no last_assistant_message, no response field.
+    const interrupt = runHook(
+      'claude',
+      'response',
+      {
+        session_id: 'interrupt-sess-1',
+        cwd: work,
+        hook_event_name: 'Interrupt',
+        transcript_path: transcriptPath,
+      },
+      { cwd: work, home },
+    );
+    assert.equal(interrupt.status, 0);
+    assert.equal(interrupt.stdout, '{}\n');
+
+    await assert.rejects(fs.access(pendingPath));
+
+    const records = await readRecords(home);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].agent, 'claude');
+    assert.equal(records[0].prompt, 'interrupted prompt');
+    assert.equal(
+      await fs.readFile(path.join(home, records[0].reportFile), 'utf8'),
+      'Interrupted report',
+    );
+    await assert.rejects(fs.access(path.join(home, 'hook-errors.log')));
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});
+
+test('hook returns {} immediately when AGTIVE_RUN is set (no double capture)', async () => {
+  const { base, home, work } = await setup();
+  try {
+    const result = runCli(
+      ['hook', 'claude', 'response'],
+      {
+        cwd: work,
+        env: { AGTIVE_HOME: home, AGTIVE_RUN: '1' },
+        input: JSON.stringify({
+          session_id: 'double-capture-1',
+          cwd: work,
+          prompt: 'should not be archived',
+        }),
+      },
+    );
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, '{}\n');
+    await assert.rejects(fs.access(path.join(home, 'index.jsonl')));
+    await assert.rejects(fs.access(path.join(home, 'hook-errors.log')));
+  } finally {
+    await fs.rm(base, { recursive: true, force: true });
+  }
+});

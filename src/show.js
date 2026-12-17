@@ -63,7 +63,7 @@ export function formatRunShow(record, report) {
     `Exit code: ${record.exitCode}`,
     `Duration: ${formatDuration(record.durationMs)} (${record.durationMs}ms)`,
     `CWD: ${record.cwd}`,
-    `Git branch: ${record.gitBranch ?? '(none)'}`,
+    `Git branch: ${record.gitBranch ? `[${record.gitBranch}]` : '(none)'}`,
     `Report: ${record.reportFile}`,
     '',
     '--- Prompt ---',

@@ -88,7 +88,7 @@ export function formatRunList(records) {
 
   const header = ['ID', 'AGENT', 'EXIT', 'DURATION', 'LOCATION', 'PROMPT'];
   const rows = records.map((record) => {
-    const branch = record.gitBranch ? ` (${record.gitBranch})` : '';
+    const branch = record.gitBranch ? ` [${record.gitBranch}]` : '';
     return [
       String(record.id ?? ''),
       String(record.agent ?? ''),
